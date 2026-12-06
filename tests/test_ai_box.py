@@ -299,9 +299,11 @@ class SplitIntegrity(unittest.TestCase):
         self.assertTrue((self.home / '.config/ai-box/api-key').is_file())
         run.assert_any_call(['systemctl', '--user', 'restart', 'ai-box-llama.service'])
         controls = [call.args[0] for call in run.call_args_list if call.args[0][0] == 'systemctl']
-        self.assertEqual(controls[-2:], [
+        self.assertEqual(controls[-4:], [
             ['systemctl', '--user', 'reset-failed', 'ai-box-llama.service'],
-            ['systemctl', '--user', 'restart', 'ai-box-llama.service']])
+            ['systemctl', '--user', 'restart', 'ai-box-llama.service'],
+            ['systemctl', '--user', 'reset-failed', 'ai-box-bifrost.service'],
+            ['systemctl', '--user', 'restart', 'ai-box-bifrost.service']])
 
     def test_auto_budget_is_resolved_before_installing_quadlet(self):
         self.c.update(memory_gib='auto', reserve_gib=4)

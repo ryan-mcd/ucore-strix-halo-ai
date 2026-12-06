@@ -280,6 +280,10 @@ def install(config, start):
         # previous start-limit failure before requesting the new configuration.
         run(['systemctl','--user','reset-failed','ai-box-llama.service'])
         run(['systemctl','--user','restart','ai-box-llama.service'])
+        # Gateway lifetime is independent of the backend. A reviewed install
+        # must explicitly apply its new backend settings and recover old limits.
+        run(['systemctl','--user','reset-failed','ai-box-bifrost.service'])
+        run(['systemctl','--user','restart','ai-box-bifrost.service'])
     print(f'Installed {target}; API key file: {key}. Run ai-box smoke after model loading.')
 
 

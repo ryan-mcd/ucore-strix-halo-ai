@@ -1,0 +1,16 @@
+set positional-arguments
+
+[private]
+default:
+    @/usr/bin/just --justfile "{{justfile()}}" --list
+
+# Enable, disable, or check Tailscale on this host
+tailscale action="help":
+    #!/usr/bin/bash
+    case "$1" in
+        enable) exec sudo systemctl enable --now tailscaled.service ;;
+        disable) exec sudo systemctl disable --now tailscaled.service ;;
+        status) exec tailscale status ;;
+        help) echo 'Usage: ujust tailscale [enable|disable|status]' ;;
+        *) echo 'Usage: ujust tailscale [enable|disable|status]' >&2; exit 2 ;;
+    esac

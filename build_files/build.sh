@@ -14,7 +14,7 @@ packages=(
     alsa-utils alsa-ucm pipewire pipewire-alsa pipewire-pulseaudio wireplumber
     nvme-cli smartmontools lm_sensors bolt
     python3 toolbox crun passt openssh-clients policycoreutils-python-utils util-linux
-    firewalld nftables
+    firewalld nftables just
 )
 dnf5 install -y "${packages[@]}"
 mapfile -t firmware_packages < <(rpm -q --recommends linux-firmware)
@@ -31,7 +31,11 @@ rm -rf /var/lib/dnf/repos /run/dnf /run/selinux-policy
 # Only host support belongs here; ROCm/PyTorch stay in runtime containers.
 python3 /ctx/hardware/check.py
 cp -avf /ctx/system_files/. /
-chmod 0755 /usr/bin/ai-box /usr/bin/ai-toolbox-cockpit /usr/bin/ai-box-provision /usr/bin/ai-box-bifrost
+chmod 0755 /usr/bin/ai-box /usr/bin/ai-toolbox-cockpit /usr/bin/ai-box-provision /usr/bin/ai-box-bifrost /usr/bin/ujust
+command -v tailscale
+test -f /usr/lib/systemd/system/tailscaled.service
+ujust --list
+ujust tailscale
 python3 /ctx/network/check.py
 systemctl enable ai-box-api-firewall.service
 systemctl --global enable ai-box-bifrost.service

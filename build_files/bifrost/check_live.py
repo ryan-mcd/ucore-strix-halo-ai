@@ -25,6 +25,7 @@ spec.loader.exec_module(gateway)
 backend_key = 'dummy-backend-key-for-local-tests-only'
 client_key = 'sk-bf-dummy-client-key-for-local-tests-only'
 received = []
+backend_ready = threading.Event()
 
 
 def run(*arguments):
@@ -45,6 +46,13 @@ class Backend(http.server.BaseHTTPRequestHandler):
         if not authorized:
             self.send_response(401)
             self.end_headers()
+            return
+        if not backend_ready.is_set():
+            self.send_response(503)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({'error': {'code': 503, 'message': 'Loading model',
+                                                  'type': 'unavailable_error'}}).encode())
             return
         if self.path.endswith('/models'):
             self.send_response(200)
@@ -78,9 +86,9 @@ class Backend(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def request(path, token=None, data=None, source='127.0.0.1', extra_headers=None):
+def request(path, token=None, data=None, source='127.0.0.1', extra_headers=None, timeout=None):
     connection = http.client.HTTPConnection('127.0.0.1', 8081,
-        source_address=(source, 0), timeout=0.7 if args.ingress else 5)
+        source_address=(source, 0), timeout=timeout or (0.7 if args.ingress else 5))
     try:
         headers = dict(extra_headers or {})
         if token:
@@ -140,9 +148,14 @@ with tempfile.TemporaryDirectory(prefix='ai-box-bifrost-fixture-') as temporary:
             for token in (None, 'incorrect-key', backend_key):
                 assert request('/v1/models', token)[0] in (401, 403), token
             assert request('/api/providers')[0] in (401, 403, 503)
+            prompt = {'model': 'local/fixture', 'messages': [{'role': 'user', 'content': 'Synthetic OK probe'}]}
+            # Start with a real llama.cpp-style loading response, then recover
+            # in the same gateway process without restarting it.
+            assert request('/v1/chat/completions', client_key, prompt, timeout=20)[0] >= 400
+            assert request('/health')[0] == 200 and process.poll() is None
+            backend_ready.set()
             status, body = request('/v1/models', client_key)
             assert status == 200 and b'fixture' in body, (status, body)
-            prompt = {'model': 'local/fixture', 'messages': [{'role': 'user', 'content': 'Synthetic OK probe'}]}
             status, body = request('/v1/chat/completions', client_key, prompt)
             assert status == 200 and json.loads(body)['choices'][0]['message']['content'] == 'OK', (status, body)
             status, body = request('/v1/chat/completions', client_key, dict(prompt, stream=True))
@@ -154,6 +167,14 @@ with tempfile.TemporaryDirectory(prefix='ai-box-bifrost-fixture-') as temporary:
                            extra_headers={'x-bf-direct-key': 'true'})[0] in (401, 403)
             assert all(authorized for _, authorized, _ in received), received
             assert not list(root.rglob('logs.db')), 'Gateway unexpectedly created a request log database'
+            for _ in range(3):
+                backend_ready.clear()
+                assert request('/v1/chat/completions', client_key, prompt, timeout=20)[0] >= 400
+                assert request('/health')[0] == 200 and process.poll() is None
+                assert request('/v1/models')[0] in (401, 403)
+                backend_ready.set()
+                status, body = request('/v1/chat/completions', client_key, prompt)
+                assert status == 200 and b'OK' in body, (status, body)
             if args.ingress:
                 allowed = ['10.0.0.1', '10.255.255.254', '192.168.0.1', '192.168.255.254',
                            '100.64.0.1', '100.127.255.254']
@@ -173,7 +194,8 @@ with tempfile.TemporaryDirectory(prefix='ai-box-bifrost-fixture-') as temporary:
                     else:
                         raise AssertionError('Forbidden source reached Bifrost: ' + source)
             print('PASS: actual unprivileged Bifrost, virtual-key/admin authentication, '
-                  'backend-key isolation, local-provider confinement, completion and SSE streaming'
+                  'backend-key isolation, local-provider confinement, completion and SSE streaming, '
+                  'cold loading and repeated backend recovery without a gateway restart'
                   + ('; real nft ingress boundaries and earlier-accept bypass denial.' if args.ingress else '.'))
         except Exception:
             logs.seek(0)

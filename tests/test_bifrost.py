@@ -1,5 +1,6 @@
 """Credential separation, generated Bifrost access policy and launch boundaries."""
 import importlib.util
+import configparser
 import json
 from pathlib import Path
 import tempfile
@@ -14,6 +15,13 @@ spec.loader.exec_module(bifrost)
 
 
 class BifrostConfiguration(unittest.TestCase):
+    def test_model_failure_or_restart_cannot_propagate_into_gateway_lifetime(self):
+        unit = configparser.ConfigParser(interpolation=None)
+        unit.read(ROOT / 'system_files/usr/lib/systemd/user/ai-box-bifrost.service')
+        for dependency in ('Requires', 'Requisite', 'BindsTo', 'PartOf', 'After'):
+            self.assertNotIn('ai-box-llama.service', unit['Unit'].get(dependency, '').split())
+        self.assertEqual(unit['Unit']['ConditionPathExists'], '%h/.config/ai-box/config.json')
+
     def test_provider_and_virtual_key_are_confined_to_the_local_backend(self):
         config = bifrost.configuration(8080)
         self.assertTrue(config['client']['enforce_auth_on_inference'])

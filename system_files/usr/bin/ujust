@@ -1,0 +1,2 @@
+#!/usr/bin/bash
+exec /usr/bin/just --justfile /usr/share/ai-box/justfile "$@"

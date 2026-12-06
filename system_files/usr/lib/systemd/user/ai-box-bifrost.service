@@ -1,8 +1,7 @@
 [Unit]
 Description=Bifrost private-network inference gateway
-Requires=ai-box-llama.service
-After=ai-box-llama.service
-PartOf=ai-box-llama.service
+# Keep the API available while the independently managed model loads/restarts.
+# The backend Quadlet may want this gateway; the gateway must not require it.
 ConditionPathExists=%h/.config/ai-box/config.json
 StartLimitIntervalSec=300
 StartLimitBurst=3
