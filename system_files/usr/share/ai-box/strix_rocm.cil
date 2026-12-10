@@ -1,0 +1,6 @@
+; Inherit the Fedora udica container baseline, including MCS isolation.
+(block strix_rocm
+    (blockinherit container)
+    (typeattributeset container_net_domain (process))
+    (allow process hsa_device_t (chr_file (map)))
+)

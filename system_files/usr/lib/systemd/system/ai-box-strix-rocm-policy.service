@@ -1,0 +1,13 @@
+[Unit]
+Description=Reconcile the image-owned Strix ROCm SELinux policy
+ConditionSecurity=selinux
+Before=systemd-logind.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/ai-box-strix-rocm-policy
+RemainAfterExit=yes
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+export LC_ALL=C
+
+priority=400
+installed=$(/usr/sbin/semodule -s targeted --list-modules=full --checksum)
+updates=()
+for cil in /usr/share/udica/templates/base_container.cil /usr/share/ai-box/strix_rocm.cil; do
+    name=${cil##*/}
+    name=${name%.cil}
+    checksum=$(/usr/bin/sha256sum "$cil")
+    if ! /usr/bin/grep -Eq "^$priority[[:blank:]]+$name[[:blank:]]+cil[[:blank:]]+sha256:${checksum%% *}([[:blank:]]|$)" <<< "$installed"; then
+        updates+=("$cil")
+    fi
+done
+
+if ((${#updates[@]})); then
+    exec /usr/sbin/semodule -s targeted -X "$priority" -i "${updates[@]}"
+fi
+
+# An OSTree /etc merge can retain a locally rebuilt binary policy even when
+# the module files already match. libsemanage relinks when its checksum differs.
+exec /usr/sbin/semodule -s targeted --refresh

@@ -14,7 +14,7 @@ packages=(
     alsa-utils alsa-ucm pipewire pipewire-alsa pipewire-pulseaudio wireplumber
     nvme-cli smartmontools lm_sensors bolt
     python3 toolbox crun passt openssh-clients policycoreutils-python-utils util-linux
-    firewalld nftables just
+    container-selinux firewalld nftables just
 )
 dnf5 install -y "${packages[@]}"
 mapfile -t firmware_packages < <(rpm -q --recommends linux-firmware)
@@ -31,7 +31,12 @@ rm -rf /var/lib/dnf/repos /run/dnf /run/selinux-policy
 # Only host support belongs here; ROCm/PyTorch stay in runtime containers.
 python3 /ctx/hardware/check.py
 cp -avf /ctx/system_files/. /
+# Compile the confined ROCm domain without reloading the builder's policy.
+semodule -s targeted -n -i /usr/share/udica/templates/base_container.cil \
+    /usr/share/ai-box/strix_rocm.cil
+systemctl enable ai-box-strix-rocm-policy.service
 chmod 0755 /usr/bin/ai-box /usr/bin/ai-toolbox-cockpit /usr/bin/ai-box-provision /usr/bin/ai-box-bifrost /usr/bin/ujust
+chmod 0755 /usr/libexec/ai-box-strix-rocm-policy
 command -v tailscale
 test -f /usr/lib/systemd/system/tailscaled.service
 ujust --list
