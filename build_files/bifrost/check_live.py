@@ -5,12 +5,14 @@ requires NET_ADMIN and may run ONLY in a disposable Linux container: it assigns
 loopback IPs and installs fixture nftables tables.
 """
 import argparse
+from contextlib import ExitStack
 import http.client
 import http.server
 import importlib.util
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import tempfile
 import threading
@@ -108,7 +110,7 @@ if args.ingress:
     run('nft', 'add', 'table', 'inet', 'fixture_accept')
     run('nft', 'add', 'chain', 'inet', 'fixture_accept', 'input',
         '{ type filter hook input priority -100; policy accept; }')
-    run('nft', 'add', 'rule', 'inet', 'fixture_accept', 'input', 'tcp', 'dport', '8081', 'accept')
+    run('nft', 'add', 'rule', 'inet', 'fixture_accept', 'input', 'tcp', 'dport', '8079-8451', 'accept')
     for _ in range(2):
         run('nft', '-f', '/usr/share/ai-box/api-ingress.nft')
     run('nft', 'list', 'table', 'inet', 'fixture_accept')
@@ -193,6 +195,28 @@ with tempfile.TemporaryDirectory(prefix='ai-box-bifrost-fixture-') as temporary:
                         pass
                     else:
                         raise AssertionError('Forbidden source reached Bifrost: ' + source)
+                with ExitStack() as listeners:
+                    for port in (8079, 8080, 8450, 8451):
+                        listener = listeners.enter_context(socket.socket())
+                        listener.bind(('127.0.0.1', port))
+                        listener.listen()
+                    for port in (8080, 8450):
+                        for source in allowed:
+                            with socket.create_connection(('127.0.0.1', port), timeout=0.7,
+                                                          source_address=(source, 0)):
+                                pass
+                        try:
+                            with socket.create_connection(('127.0.0.1', port), timeout=0.7,
+                                                          source_address=('198.51.100.1', 0)):
+                                pass
+                        except TimeoutError:
+                            pass
+                        else:
+                            raise AssertionError(f'Forbidden source reached TCP {port}')
+                    for port in (8079, 8451):
+                        with socket.create_connection(('127.0.0.1', port), timeout=0.7,
+                                                      source_address=('198.51.100.1', 0)):
+                            pass
             print('PASS: actual unprivileged Bifrost, virtual-key/admin authentication, '
                   'backend-key isolation, local-provider confinement, completion and SSE streaming, '
                   'cold loading and repeated backend recovery without a gateway restart'

@@ -117,7 +117,9 @@ class BifrostConfiguration(unittest.TestCase):
         self.assertEqual({r.find('source').attrib['address'] for r in policy.findall('rule')},
                          {'10.0.0.0/8', '192.168.0.0/16', '100.64.0.0/10'})
         for rule in policy.findall('rule'):
-            self.assertEqual(rule.find('port').attrib, {'port': '8081', 'protocol': 'tcp'})
+            self.assertEqual(rule.find('port').attrib, {'port': '8080-8450', 'protocol': 'tcp'})
         guard = (ROOT / 'system_files/usr/share/ai-box/api-ingress.nft').read_text()
-        self.assertIn('tcp dport 8081 drop', guard)
+        self.assertIn('tcp dport 8080-8450 ip saddr { 127.0.0.1, 10.0.0.0/8, '
+                      '192.168.0.0/16, 100.64.0.0/10 } accept', guard)
+        self.assertIn('tcp dport 8080-8450 drop', guard)
         self.assertNotIn('flush ruleset', guard)
