@@ -24,6 +24,16 @@ def directory():
     return Path.home() / '.config/ai-box/bifrost'
 
 
+def backend_port():
+    root = directory().parent
+    try:
+        config = (root / 'bifrost-backend.json').read_text()
+    except FileNotFoundError:
+        # An existing serving account can keep its previously configured route.
+        config = (root / 'config.json').read_text()
+    return json.loads(config)['port']
+
+
 def configuration(port):
     if type(port) is not int or not 1024 <= port <= 65535 or port == PORT:
         raise ValueError('Bifrost requires a valid loopback backend port other than 8081')
@@ -125,10 +135,7 @@ def serve():
             raise ValueError('Host API firewall is not active; Bifrost listener refused')
         time.sleep(1)
     root = directory()
-    # Rebuild managed config from the installed backend settings on every
-    # start, including upgrades of an existing inference deployment.
-    config = json.loads((root.parent / 'config.json').read_text())
-    install(config['port'])
+    install(backend_port())
     # Do not inherit unrelated cloud API keys or proxy settings into Bifrost.
     env = {'PATH': '/usr/bin:/usr/sbin', 'HOME': str(Path.home()),
            'GOMEMLIMIT': '450MiB', 'GOTOOLCHAIN': 'local'}

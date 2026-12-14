@@ -16,7 +16,6 @@ subprocess.run(['systemd-analyze', 'verify', str(guard)], check=True)
 gateway = Path('/usr/lib/systemd/user/ai-box-bifrost.service')
 assert Path('/etc/systemd/user/default.target.wants', gateway.name).resolve() == gateway
 with tempfile.TemporaryDirectory() as temporary:
-    Path(temporary, 'ai-box-llama.service').write_text('[Service]\nExecStart=/usr/bin/true\n')
     subprocess.run(['systemd-analyze', '--user', 'verify', str(gateway)],
                    env=dict(os.environ, XDG_RUNTIME_DIR=temporary,
                             SYSTEMD_UNIT_PATH=temporary + ':'), check=True)

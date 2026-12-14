@@ -1,6 +1,4 @@
 """Check the installed network helper and actual Quadlet generation without starting containers."""
-import importlib.machinery
-import importlib.util
 import os
 from pathlib import Path
 import shlex
@@ -14,17 +12,14 @@ help_text = help_result.stdout + help_result.stderr
 for option in ('--no-map-gw', '--map-guest-addr'):
     assert option in help_text, f'Installed pasta lacks required option: {option}'
 
-loader = importlib.machinery.SourceFileLoader('network_ai_box', '/usr/bin/ai-box')
-spec = importlib.util.spec_from_loader(loader.name, loader)
-box = importlib.util.module_from_spec(spec)
-loader.exec_module(box)
-config = dict(image='docker.io/kyuz0/amd-strix-halo-toolboxes@sha256:' + 'a' * 64,
-              model_dir=str(Path.home() / '.local/share/ai-box/models/network-fixture'),
-              model_file='fixture.gguf', model_files={'fixture.gguf': 'b' * 64},
-              render_device='/dev/dri/renderD128', port=8080, context=8192,
-              memory_gib=48, reserve_gib=4)
 with tempfile.TemporaryDirectory(prefix='ai-box-network-') as temporary:
-    Path(temporary, 'ai-box-llama.container').write_text(box.render(config))
+    Path(temporary, 'network-fixture.container').write_text(
+        '[Container]\n'
+        'Image=localhost/ai-box-network-fixture\n'
+        'Pull=never\n'
+        'Network=pasta:--no-map-gw,--map-guest-addr,none\n'
+        'PublishPort=127.0.0.1:8080:8080\n'
+    )
     result = subprocess.run(['/usr/lib/systemd/system-generators/podman-system-generator',
                              '--user', '--dryrun'],
                             env=dict(os.environ, QUADLET_UNIT_DIRS=temporary),

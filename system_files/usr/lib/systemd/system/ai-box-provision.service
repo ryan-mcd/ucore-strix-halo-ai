@@ -1,8 +1,7 @@
 [Unit]
 Description=Provision rootless AI service access
-After=sshd.service systemd-logind.service systemd-udev-settle.service ucore-signed-autorebase.service
-Wants=sshd.service systemd-logind.service systemd-udev-settle.service
-ConditionPathExists=/etc/ai-box/operator-account
+After=systemd-logind.service systemd-udev-settle.service ucore-signed-autorebase.service
+Wants=systemd-logind.service systemd-udev-settle.service
 ConditionPathExists=/etc/ai-box/serving-account
 
 [Service]

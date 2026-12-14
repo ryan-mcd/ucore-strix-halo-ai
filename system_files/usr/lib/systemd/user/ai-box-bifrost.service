@@ -1,8 +1,9 @@
 [Unit]
 Description=Bifrost private-network inference gateway
 # Keep the API available while the independently managed model loads/restarts.
-# The backend Quadlet may want this gateway; the gateway must not require it.
-ConditionPathExists=%h/.config/ai-box/config.json
+# Start with a gateway-specific route or an existing legacy route.
+ConditionPathExists=|%h/.config/ai-box/bifrost-backend.json
+ConditionPathExists=|%h/.config/ai-box/config.json
 StartLimitIntervalSec=300
 StartLimitBurst=3
 

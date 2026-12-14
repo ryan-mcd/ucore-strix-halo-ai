@@ -35,7 +35,7 @@ cp -avf /ctx/system_files/. /
 semodule -s targeted -n -i /usr/share/udica/templates/base_container.cil \
     /usr/share/ai-box/strix_rocm.cil
 systemctl enable ai-box-strix-rocm-policy.service
-chmod 0755 /usr/bin/ai-box /usr/bin/ai-toolbox-cockpit /usr/bin/ai-box-provision /usr/bin/ai-box-bifrost /usr/bin/ujust
+chmod 0755 /usr/bin/ai-box /usr/bin/ai-box-provision /usr/bin/ai-box-bifrost /usr/bin/ujust
 chmod 0755 /usr/libexec/ai-box-strix-rocm-policy
 command -v tailscale
 test -f /usr/lib/systemd/system/tailscaled.service
@@ -47,29 +47,13 @@ systemctl --global enable ai-box-bifrost.service
 python3 /ctx/bifrost/check.py
 # Use synthetic credentials/provider in the isolated builder, then stop the fixture.
 python3 /ctx/bifrost/check_live.py
-# Account names stay in /etc; missing role files make the unit skip cleanly.
+# Provision only when the serving-account file is configured.
 systemctl enable ai-box-provision.service
 python3 /ctx/provision/check.py
 # Apply the text-console display policy at boot on both rpm-ostree and bootc hosts.
 systemctl enable ai-box-console-awake.service
 python3 /ctx/console/check.py
 
-# Keep operator tooling out of the OS Python environment. Both the upstream
-# source archive and all Python dependencies are pinned and hash-checked.
-cockpit_env=/usr/lib/ai-toolbox-cockpit
-python3 -m venv "$cockpit_env"
-"$cockpit_env/bin/python" -m pip --isolated --disable-pip-version-check install \
-    --no-cache-dir --require-hashes --only-binary=:all: \
-    -r /ctx/cockpit/requirements.txt
-"$cockpit_env/bin/python" -m pip --isolated --disable-pip-version-check install \
-    --no-cache-dir --require-hashes --no-deps --no-build-isolation \
-    -r /ctx/cockpit/source.txt
-"$cockpit_env/bin/python" -m pip check
-# The public entry point must use the image-managed service integration.
-rm -f "$cockpit_env/bin/ai-toolbox-cockpit"
-install -d /usr/share/ai-box/cockpit
-install -m 0644 /ctx/cockpit/{requirements.txt,source.txt} /usr/share/ai-box/cockpit/
-"$cockpit_env/bin/python" -I /ctx/cockpit/check.py
 # Enabling the vendor unit can generate transient SELinux label-install state.
 rm -rf /run/selinux-policy
 rm -f /run/systemd/systemd-units-load

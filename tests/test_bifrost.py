@@ -16,11 +16,16 @@ spec.loader.exec_module(bifrost)
 
 class BifrostConfiguration(unittest.TestCase):
     def test_model_failure_or_restart_cannot_propagate_into_gateway_lifetime(self):
-        unit = configparser.ConfigParser(interpolation=None)
-        unit.read(ROOT / 'system_files/usr/lib/systemd/user/ai-box-bifrost.service')
+        path = ROOT / 'system_files/usr/lib/systemd/user/ai-box-bifrost.service'
+        unit = configparser.ConfigParser(interpolation=None, strict=False)
+        unit.read(path)
         for dependency in ('Requires', 'Requisite', 'BindsTo', 'PartOf', 'After'):
             self.assertNotIn('ai-box-llama.service', unit['Unit'].get(dependency, '').split())
-        self.assertEqual(unit['Unit']['ConditionPathExists'], '%h/.config/ai-box/config.json')
+        self.assertEqual([line for line in path.read_text().splitlines()
+                          if line.startswith('ConditionPathExists=')], [
+            'ConditionPathExists=|%h/.config/ai-box/bifrost-backend.json',
+            'ConditionPathExists=|%h/.config/ai-box/config.json',
+        ])
 
     def test_provider_and_virtual_key_are_confined_to_the_local_backend(self):
         config = bifrost.configuration(8080)
@@ -93,7 +98,7 @@ class BifrostConfiguration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, patch.object(Path, 'home', return_value=Path(temporary)):
             root = bifrost.directory()
             root.parent.mkdir(parents=True)
-            (root.parent / 'config.json').write_text(json.dumps({'port': 9000}))
+            (root.parent / 'bifrost-backend.json').write_text(json.dumps({'port': 9000}))
             (root.parent / 'api-key').write_text('dummy-backend-token-' + 'a' * 32)
             with patch.object(bifrost.sys, 'platform', 'linux'), patch.object(bifrost.os, 'geteuid', return_value=1000), \
                  patch.object(bifrost.subprocess, 'run') as run, patch.object(bifrost.os, 'execve') as execute, \
@@ -105,6 +110,17 @@ class BifrostConfiguration(unittest.TestCase):
             self.assertEqual(arguments[-6:], ['-host', '0.0.0.0', '-port', '8081', '-log-level', 'warn'])
             self.assertEqual(set(env), set(bifrost.ENV_FILES) | {'PATH', 'HOME', 'GOMEMLIMIT', 'GOTOOLCHAIN'})
             self.assertNotEqual(env['AI_BOX_BACKEND_KEY'], env['AI_BOX_BIFROST_KEY'])
+            config = json.loads((root / 'config.json').read_text())
+            self.assertEqual(config['providers']['local']['network_config']['base_url'], 'http://127.0.0.1:9000')
+
+    def test_explicit_backend_port_overrides_legacy_route(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(Path, 'home', return_value=Path(temporary)):
+            root = bifrost.directory().parent
+            root.mkdir(parents=True)
+            (root / 'config.json').write_text(json.dumps({'port': 8080, 'model_file': 'legacy.gguf'}))
+            self.assertEqual(bifrost.backend_port(), 8080)
+            (root / 'bifrost-backend.json').write_text(json.dumps({'port': 9000}))
+            self.assertEqual(bifrost.backend_port(), 9000)
 
     def test_firewall_policy_and_pinned_binary_match_image_integration(self):
         source = json.loads((ROOT / 'build_files/bifrost/source.json').read_text())
