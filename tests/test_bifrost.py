@@ -124,7 +124,13 @@ class BifrostConfiguration(unittest.TestCase):
 
     def test_firewall_policy_and_pinned_binary_match_image_integration(self):
         source = json.loads((ROOT / 'build_files/bifrost/source.json').read_text())
-        self.assertIn('FROM ' + source['image'] + ' AS bifrost', (ROOT / 'Containerfile').read_text())
+        self.assertEqual(source['image_source'], 'Containerfile')
+        containerfile = (ROOT / source['image_source']).read_text()
+        self.assertRegex(containerfile,
+                         r'(?m)^FROM docker\.io/maximhq/bifrost(?::[\w.-]+)?'
+                         r'@sha256:[0-9a-f]{64} AS bifrost$')
+        self.assertIn('COPY --from=bifrost --chown=0:0 --chmod=0755 '
+                      + source['binary_path'] + ' /usr/libexec/ai-box-bifrost', containerfile)
         policy = ET.parse(ROOT / 'system_files/usr/lib/firewalld/policies/ai-box-api.xml').getroot()
         self.assertEqual(policy.attrib['target'], 'CONTINUE')
         self.assertEqual(policy.find('ingress-zone').attrib['name'], 'ANY')

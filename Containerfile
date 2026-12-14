@@ -3,8 +3,8 @@ FROM scratch AS ctx
 COPY build_files /
 COPY system_files /system_files
 
-# Bifrost v2.6.0, multi-architecture release; its statically linked gateway/UI
-# is image-owned. Model/GPU userspace remains in the rootless runtime container.
+# Bifrost's statically linked gateway/UI is image-owned. This stage is the
+# authoritative image pin; source.json preserves the reviewed release baseline.
 FROM docker.io/maximhq/bifrost@sha256:5968d007ba4f74ee01bc4ceb071decb9927a0b7bb43dbb9072208f75e2d522e3 AS bifrost
 
 # Headless container host.
