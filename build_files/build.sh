@@ -36,6 +36,7 @@ semodule -s targeted -n -i /usr/share/udica/templates/base_container.cil \
     /usr/share/ai-box/strix_rocm.cil
 systemctl enable ai-box-strix-rocm-policy.service
 chmod 0755 /usr/bin/ai-box /usr/bin/ai-box-provision /usr/bin/ai-box-bifrost /usr/bin/ujust
+chmod 0755 /usr/bin/ai-box-llama-swap
 chmod 0755 /usr/libexec/ai-box-strix-rocm-policy
 command -v tailscale
 test -f /usr/lib/systemd/system/tailscaled.service
@@ -45,6 +46,10 @@ python3 /ctx/network/check.py
 systemctl enable ai-box-api-firewall.service
 systemctl --global enable ai-box-bifrost.service
 python3 /ctx/bifrost/check.py
+# Parse the rootless router Quadlet without pulling images or running nested Podman.
+QUADLET_UNIT_DIRS=/usr/share/containers/users \
+    /usr/lib/systemd/user-generators/podman-user-generator --user --dryrun \
+    | grep -F 'ai-box-llama-swap.service'
 # Use synthetic credentials/provider in the isolated builder, then stop the fixture.
 python3 /ctx/bifrost/check_live.py
 # Provision only when the serving-account file is configured.

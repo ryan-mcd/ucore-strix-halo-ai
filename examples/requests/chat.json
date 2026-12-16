@@ -1,0 +1,6 @@
+{
+  "model": "local-chat/inkling-2-mini",
+  "messages": [
+    {"role": "user", "content": "Name two moons of Mars."}
+  ]
+}

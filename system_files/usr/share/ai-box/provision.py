@@ -16,6 +16,7 @@ import sys
 
 CONFIG = Path('/etc/ai-box')
 STATE = Path('/var/lib/ai-box')
+MODEL_DIR = Path('/var/models')
 LOCK = Path('/run/ai-box-provision.lock')
 DRM = Path('/sys/class/drm')
 DEVICES = Path('/dev/dri')
@@ -101,6 +102,26 @@ def configured_account():
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
         raise ValueError('Account configuration must be in a root-owned directory')
     return serving_account(regular_read(CONFIG / 'serving-account').strip())
+
+
+def prepare_model_storage(service):
+    # Only an explicit administrator request may allocate the persistent store.
+    # Never take ownership of a pre-existing path or descend into its contents.
+    try:
+        MODEL_DIR.mkdir(mode=0o700)
+    except FileExistsError:
+        info = MODEL_DIR.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != service.pw_uid
+                or stat.S_IMODE(info.st_mode) != 0o700):
+            raise ValueError(f'Expected {MODEL_DIR} to be a private directory (0700) '
+                             f'owned by {service.pw_name}. Existing path left unchanged.')
+        return
+    fd = os.open(MODEL_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fchmod(fd, 0o700)
+        os.fchown(fd, service.pw_uid, service.pw_gid)
+    finally:
+        os.close(fd)
 
 
 def gpu_membership(service):
@@ -229,6 +250,8 @@ def main():
     parser.add_argument('--configure-only', action='store_true', help='Record the serving account for next boot')
     parser.add_argument('--check', action='store_true', help='Check completed commissioning and host access')
     parser.add_argument('--repair', action='store_true', help='Repeat host commissioning')
+    parser.add_argument('--model-storage', action='store_true',
+                        help='Prepare /var/models only, for the configured serving account')
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error('Run this administrator commissioning command with sudo')
@@ -236,9 +259,15 @@ def main():
         parser.error('--serving is required with --operator or --configure-only')
     if args.check and (args.serving or args.configure_only or args.repair):
         parser.error('--check cannot change the account configuration')
+    if args.model_storage and (args.serving or args.configure_only or args.check or args.repair):
+        parser.error('Use --model-storage alone after configuring the serving account')
     descriptor = os.open(LOCK, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.model_storage:
+            prepare_model_storage(configured_account())
+            print(f'Private model storage ready at {MODEL_DIR}')
+            return 0
         if args.serving:
             serving_account(args.serving)
             with directory(CONFIG) as fd:

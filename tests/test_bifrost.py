@@ -15,6 +15,56 @@ spec.loader.exec_module(bifrost)
 
 
 class BifrostConfiguration(unittest.TestCase):
+    def test_speech_can_be_the_only_provider_without_any_swap_configuration(self):
+        config = bifrost.configuration(speech=True)
+        self.assertEqual(set(config['providers']), {'local-stt'})
+        stt = config['providers']['local-stt']
+        self.assertEqual(stt['network_config']['base_url'], 'http://127.0.0.1:9070')
+        self.assertEqual(stt['keys'][0]['value'], 'env.AI_BOX_SPEECH_KEY')
+        self.assertEqual(stt['keys'][0]['models'], ['cohere-transcribe-2-nano'])
+        self.assertEqual(stt['custom_provider_config']['allowed_requests'], {
+            'list_models': True, 'transcription': True, 'transcription_stream': True})
+        client, voice = config['governance']['virtual_keys']
+        self.assertEqual(voice['provider_configs'], client['provider_configs'])
+        self.assertEqual(voice['value'], 'env.AI_BOX_SPEECH_CLIENT_KEY')
+        scope, = client['provider_configs']
+        self.assertEqual(scope['allowed_models'], ['cohere-transcribe-2-nano'])
+        self.assertEqual(scope['key_ids'], [stt['keys'][0]['id']])
+
+    def test_speech_is_opt_in_and_does_not_replace_or_share_chat_credentials(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(Path, 'home', return_value=Path(temporary)):
+            root = bifrost.directory()
+            bifrost.install(8080)
+            old = json.loads((root / 'config.json').read_text())
+            self.assertFalse((root / 'speech-key').exists())
+            bifrost.install(8080, speech=True)
+            new = json.loads((root / 'config.json').read_text())
+            self.assertEqual(new['providers']['local'], old['providers']['local'])
+            self.assertEqual(set(new['providers']), {'local', 'local-stt'})
+            general, voice = new['governance']['virtual_keys']
+            self.assertEqual({g['provider'] for g in general['provider_configs']}, {'local', 'local-stt'})
+            self.assertTrue(voice['disable_content_logging'])
+            grant, = voice['provider_configs']
+            self.assertEqual(grant['provider'], 'local-stt')
+            self.assertEqual(grant['allowed_models'], [bifrost.SPEECH_MODEL])
+            speech_client = (root / 'speech-client-key').read_text().strip()
+            self.assertTrue(speech_client.startswith('sk-bf-'))
+            self.assertNotIn(speech_client, json.dumps(new))
+            self.assertNotEqual(speech_client, (root / 'client-key').read_text().strip())
+            key = (root / 'speech-key').read_text().strip()
+            self.assertNotEqual(key, speech_client)
+            self.assertNotIn(key, json.dumps(new))
+            self.assertNotEqual(key, (root / 'client-key').read_text().strip())
+            self.assertEqual((root / 'speech-key').stat().st_mode & 0o777, 0o600)
+            bifrost.install(speech=True)
+            self.assertEqual((root / 'speech-key').read_text().strip(), key)
+            self.assertEqual((root / 'speech-client-key').read_text().strip(), speech_client)
+        with self.assertRaises(ValueError):
+            bifrost.configuration(9070, speech=True)
+        with self.assertRaises(ValueError):
+            bifrost.configuration(8080, {'local-stt': {
+                'models': ['other'], 'requests': ['chat_completion']}}, speech=True)
+
     def test_model_failure_or_restart_cannot_propagate_into_gateway_lifetime(self):
         path = ROOT / 'system_files/usr/lib/systemd/user/ai-box-bifrost.service'
         unit = configparser.ConfigParser(interpolation=None, strict=False)

@@ -1,0 +1,37 @@
+[Unit]
+Description=Always-on Cohere Transcribe 2 Nano on AMD XDNA
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Container]
+# install.py resolves this once and writes the immutable digest to the user unit.
+Image=ghcr.io/ryan-mcd/ucore-strix-halo-ai-cohere-npu:latest
+Pull=never
+ContainerName=ai-box-speech
+Environment=HOME=/tmp/flm-home
+UserNS=keep-id
+GroupAdd=keep-groups
+AddDevice=/dev/accel/accel0
+SecurityLabelType=strix_npu.process
+DropCapability=all
+NoNewPrivileges=true
+ReadOnly=true
+ReadOnlyTmpfs=true
+Ulimit=memlock=4294967296:4294967296
+# The unauthenticated FLM listener stays private to this container.
+Network=pasta:--no-map-gw,--map-guest-addr,none,--host-lo-to-ns-lo,--splice-only
+PublishPort=127.0.0.1:9070:9070
+Volume=/var/models/stt/cohere-transcribe-2-nano:/models:ro,Z
+Volume=%h/.config/ai-box/bifrost/speech-key:/etc/ai-box-speech-key:ro,Z
+PodmanArgs=--runtime=crun --memory=4g --memory-swap=4g --pids-limit=512 --http-proxy=false --no-healthcheck
+
+[Service]
+LimitMEMLOCK=4G
+Restart=always
+RestartSec=15
+TimeoutStartSec=300
+TimeoutStopSec=45
+UMask=0077
+
+[Install]
+WantedBy=default.target

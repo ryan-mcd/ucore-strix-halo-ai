@@ -1,0 +1,41 @@
+{
+  "auth": [
+    {
+      "use": "authFile",
+      "settings": {
+        "path": "/etc/ai-box-swap/auth.yaml"
+      }
+    }
+  ],
+  "startPort": 10001,
+  "healthCheckTimeout": 480,
+  "unloadTimeout": 45,
+  "maxRequestBodyMB": 8,
+  "captureBuffer": 0,
+  "metricsMaxInMemory": 1,
+  "logToStdout": "none",
+  "logLevel": "warn",
+  "helpagent": {
+    "disable": true
+  },
+  "models": {
+    "inkling-2-mini": {
+      "checkEndpoint": "/ready",
+      "ttl": 900,
+      "cmd": "/usr/bin/cat /etc/ai-box-swap/${PORT}",
+      "proxy": "http://127.0.0.1:${PORT}"
+    },
+    "qwen3.8-flash-next": {
+      "checkEndpoint": "/ready",
+      "ttl": 300,
+      "cmd": "/usr/bin/cat /etc/ai-box-swap/${PORT}",
+      "proxy": "http://127.0.0.1:${PORT}"
+    },
+    "qwen4-35b-a3b": {
+      "checkEndpoint": "/ready",
+      "ttl": 900,
+      "cmd": "/usr/bin/cat /etc/ai-box-swap/${PORT}",
+      "proxy": "http://127.0.0.1:${PORT}"
+    }
+  }
+}

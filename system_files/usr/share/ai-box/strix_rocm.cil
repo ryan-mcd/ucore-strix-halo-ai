@@ -4,3 +4,10 @@
     (typeattributeset container_net_domain (process))
     (allow process hsa_device_t (chr_file (map)))
 )
+
+; XRT uses the XDNA node only. Podman passes a single accelerator device.
+(block strix_npu
+    (blockinherit container)
+    (typeattributeset container_net_domain (process))
+    (allow process dri_device_t (chr_file (getattr open read write ioctl map lock)))
+)

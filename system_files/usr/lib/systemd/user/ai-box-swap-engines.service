@@ -1,0 +1,17 @@
+[Unit]
+Description=Run the serving account's approved engine launchers for the llama-swap container
+ConditionUser=!root
+ConditionFileNotEmpty=%h/.config/ai-box/llama-swap/config.json
+ConditionFileNotEmpty=%h/.config/ai-box/bifrost-backend.json
+BindsTo=ai-box-llama-swap.service
+PartOf=ai-box-llama-swap.service
+After=ai-box-llama-swap.service
+
+[Service]
+ExecStart=/usr/bin/ai-box-llama-swap engines
+WorkingDirectory=%h
+UMask=0077
+KillMode=mixed
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=5

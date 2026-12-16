@@ -1,0 +1,21 @@
+# Linux AMD64 only. Keep the portable XRT runtime and its license files together.
+FROM docker.io/library/ubuntu:24.04@sha256:71ce974fca8456629225ce15108a7d8907a5a24da3afc1d45936d043dbf0d8eb AS base
+
+FROM base AS download
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && curl -fsSL --retry 3 -o /tmp/flm.tar.gz \
+        https://github.com/ROCm/FastFlowLM/releases/download/v1.0.16/fastflowlm_1.0.16_linux.tar.gz \
+    && echo '84fb349604eef0eb73f6eebad7ae168cf109f8e14b1dfb4fa44bd6fdd012b1d9  /tmp/flm.tar.gz' | sha256sum -c - \
+    && mkdir /opt/flm && tar -xzf /tmp/flm.tar.gz --no-same-owner -C /opt/flm
+
+FROM base
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates libatomic1 libcurl4t64 libdrm2 libgomp1 libnuma1 libstdc++6 \
+        python3 python3-aiohttp \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=download /opt/flm /opt/flm
+COPY server.py /usr/local/lib/ai-box-speech/server.py
+ENV PATH="/opt/flm:${PATH}" HOME=/tmp/flm-home XDG_RUNTIME_DIR=/tmp/flm-home FLM_MODEL_PATH=/models
+WORKDIR /tmp
+USER 10001:10001
+ENTRYPOINT ["/usr/bin/python3", "-IB", "/usr/local/lib/ai-box-speech/server.py"]

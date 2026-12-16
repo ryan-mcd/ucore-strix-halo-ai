@@ -1,0 +1,69 @@
+"""Check the operator examples with the same loaders used on the host."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ROOT / 'examples'
+with patch.object(sys, 'path', [str(ROOT / 'system_files/usr/share/ai-box'), *sys.path]):
+    import bifrost
+    import llama_swap
+
+
+class OperatorExamples(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        home = Path(temporary.name)
+        for replacement in (patch.object(Path, 'home', return_value=home),
+                            patch.object(llama_swap, 'MODEL_DIR', home / 'models')):
+            replacement.start()
+            self.addCleanup(replacement.stop)
+        llama_swap.MODEL_DIR.mkdir(mode=0o700)
+        llama_swap.initialize()
+        self.config = bifrost.directory().parent
+
+    def route(self, source):
+        bifrost.private_write(self.config / 'bifrost-backend.json', (EXAMPLES / source).read_text())
+        route = bifrost.backend_route()
+        return bifrost.configuration(**route)['providers']
+
+    def test_shared_catalog_and_client_requests(self):
+        file = 'llama-swap/config.json'
+        bifrost.private_write(self.config / file, (EXAMPLES / 'ai-box' / file).read_text())
+        combined = self.route('ai-box/bifrost-backend.json')
+        port, config, _, launchers = llama_swap.inputs()
+        self.assertEqual(set(config['models']), {'qwen4-35b-a3b', 'qwen3.8-flash-next', 'inkling-2-mini'})
+        self.assertEqual(len(launchers), 3)
+        self.assertIn('local-stt', combined)
+        self.assertNotIn(bifrost.SPEECH_MODEL, config['models'])
+        for file, method in [('chat', 'chat_completion'), ('responses', 'responses')]:
+            request = json.loads((EXAMPLES / f'requests/{file}.json').read_text())
+            provider, model = request['model'].split('/')
+            settings = combined[provider]
+            self.assertIn(model, settings['keys'][0]['models'])
+            self.assertTrue(settings['custom_provider_config']['allowed_requests'][method])
+            self.assertEqual(settings['network_config']['base_url'], f'http://127.0.0.1:{port}')
+        swap_only = self.route('routes/swap-only.json')
+        self.assertEqual(swap_only, {k: v for k, v in combined.items() if k != 'local-stt'})
+        self.assertEqual(llama_swap.inputs()[1], config)
+
+    def test_alternative_routes_do_not_require_swap(self):
+        self.assertEqual(set(self.route('routes/single-backend.json')), {'local'})
+        speech = self.route('routes/speech-only.json')
+        self.assertEqual(set(speech), {'local-stt'})
+        self.assertEqual(speech['local-stt']['keys'][0]['models'], [bifrost.SPEECH_MODEL])
+        self.assertFalse((self.config / 'llama-swap/config.json').exists())
+
+    def test_native_previews_match_the_renderers(self):
+        self.route('ai-box/bifrost-backend.json')
+        route = bifrost.backend_route()
+        generated = EXAMPLES / 'generated'
+        self.assertEqual(json.loads((generated / 'bifrost-config.json').read_text()),
+                         bifrost.configuration(**route))
+        catalog = json.loads((EXAMPLES / 'ai-box/llama-swap/config.json').read_text())
+        config, _, _ = llama_swap.render(route, catalog, '')
+        self.assertEqual(json.loads((generated / 'llama-swap-config.yaml').read_text()), config)

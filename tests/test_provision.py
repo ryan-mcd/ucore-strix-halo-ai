@@ -41,6 +41,41 @@ class ProvisionBoundaries(unittest.TestCase):
                     provision.serving_account(name)
                 lookup.assert_not_called()
 
+    def test_model_store_is_private_persistent_and_does_not_adopt_existing_paths(self):
+        self.assertEqual(provision.MODEL_DIR, Path('/var/models'))
+        store = self.root / 'models'
+        owner = SimpleNamespace(pw_uid=os.geteuid(), pw_gid=os.getegid(), pw_name='fixture')
+        with patch.object(provision, 'MODEL_DIR', store):
+            provision.prepare_model_storage(owner)
+            self.assertEqual(store.stat().st_mode & 0o777, 0o700)
+            (store / 'weight').write_text('existing')
+            with patch.object(os, 'fchown') as chown:
+                provision.prepare_model_storage(owner)
+                with self.assertRaisesRegex(ValueError, 'left unchanged'):
+                    other = SimpleNamespace(pw_uid=owner.pw_uid + 1, pw_name='other')
+                    provision.prepare_model_storage(other)
+                store.chmod(0o755)
+                with self.assertRaises(ValueError):
+                    provision.prepare_model_storage(owner)
+                store.rename(self.root / 'other')
+                store.symlink_to(self.root / 'other', target_is_directory=True)
+                with self.assertRaises(ValueError):
+                    provision.prepare_model_storage(owner)
+                chown.assert_not_called()
+            self.assertEqual((store / 'weight').read_text(), 'existing')
+            self.assertEqual(store.stat().st_mode & 0o777, 0o755)
+
+    def test_explicit_storage_setup_only_uses_configured_account(self):
+        with patch.object(provision, 'LOCK', self.root / 'lock'), \
+             patch.object(os, 'geteuid', return_value=0), \
+             patch.object(provision.sys, 'argv', ['ai-box-provision', '--model-storage']), \
+             patch.object(provision, 'configured_account', return_value=self.serving), \
+             patch.object(provision, 'prepare_model_storage') as prepare, \
+             patch.object(provision, 'provision') as commission:
+            self.assertEqual(provision.main(), 0)
+            prepare.assert_called_once_with(self.serving)
+            commission.assert_not_called()
+
     def test_root_and_privileged_serving_accounts_are_rejected(self):
         for privileged in ('wheel', 'sudo', 'docker'):
             with self.subTest(group=privileged), \

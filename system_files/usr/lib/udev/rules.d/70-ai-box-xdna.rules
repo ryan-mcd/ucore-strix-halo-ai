@@ -1,0 +1,2 @@
+# Treat AMD XDNA accelerator nodes as DRM devices, preserving the render group.
+SUBSYSTEM=="accel", KERNEL=="accel[0-9]*", DRIVERS=="amdxdna", GROUP="render", MODE="0660", SECLABEL{selinux}="system_u:object_r:dri_device_t:s0"

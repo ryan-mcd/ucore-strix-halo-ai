@@ -10,5 +10,16 @@ config/*.local.json
 *.ign
 *.key
 .env
+models/
+*.gguf
+*.safetensors
+bifrost-backend.json
+llama-swap.json
+**/llama-swap/config.json
+**/llama-swap/auth.yaml
+**/llama-swap/config.yaml
+!examples/ai-box/bifrost-backend.json
+!examples/ai-box/llama-swap/config.json
+api-key
 .venv/
 __pycache__/

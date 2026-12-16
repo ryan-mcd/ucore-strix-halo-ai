@@ -1,0 +1,7 @@
+#!/usr/bin/python3 -I
+import sys
+
+sys.path.insert(0, '/usr/share/ai-box')
+from llama_swap import main
+
+sys.exit(main())

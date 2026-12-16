@@ -1,0 +1,5 @@
+{
+  "model": "local-agent/qwen4-35b-a3b",
+  "input": "Name two moons of Mars.",
+  "store": false
+}

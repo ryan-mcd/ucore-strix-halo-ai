@@ -1,0 +1,19 @@
+{
+  "models": {
+    "qwen4-35b-a3b": {
+      "cmd": "./.local/bin/serve-gufo ${MODEL_ID} ${PORT}",
+      "checkEndpoint": "/ready",
+      "ttl": 900
+    },
+    "qwen3.8-flash-next": {
+      "cmd": "./.local/bin/serve-gufo ${MODEL_ID} ${PORT}",
+      "checkEndpoint": "/ready",
+      "ttl": 300
+    },
+    "inkling-2-mini": {
+      "cmd": "./.local/bin/serve-gufo ${MODEL_ID} ${PORT}",
+      "checkEndpoint": "/ready",
+      "ttl": 900
+    }
+  }
+}

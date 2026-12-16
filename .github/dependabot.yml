@@ -24,3 +24,10 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "deps(coreos)"
+
+  - package-ecosystem: docker
+    directory: /workloads/cohere-npu
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "deps(cohere-npu)"

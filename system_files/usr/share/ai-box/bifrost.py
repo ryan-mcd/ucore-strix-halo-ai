@@ -12,31 +12,125 @@ import time
 
 BINARY = '/usr/libexec/ai-box-bifrost'
 PORT = 8081
+SPEECH_PORT = 9070
+SPEECH_MODEL = 'cohere-transcribe-2-nano'
 ENV_FILES = {
     'AI_BOX_BACKEND_KEY': '../api-key',
     'AI_BOX_BIFROST_KEY': 'client-key',
     'AI_BOX_BIFROST_ADMIN_PASSWORD': 'admin-password',
     'AI_BOX_BIFROST_ENCRYPTION_KEY': 'encryption-key',
 }
+DEFAULT_REQUESTS = ('chat_completion', 'chat_completion_stream',
+                    'text_completion', 'text_completion_stream')
+REQUESTS = set(DEFAULT_REQUESTS) | {'responses', 'responses_stream', 'embedding',
+                                    'speech', 'speech_stream', 'transcription',
+                                    'transcription_stream', 'image_generation', 'image_edit'}
+# Literal public IDs only. In particular, exclude wildcard and regex: grants.
+MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
 
 
 def directory():
     return Path.home() / '.config/ai-box/bifrost'
 
 
-def backend_port():
+def unique_fields(pairs):
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError('Duplicate JSON field in routing configuration')
+    return values
+
+
+def backend_route():
     root = directory().parent
+    path = root / 'bifrost-backend.json'
+    if path.is_symlink():
+        raise ValueError('Bifrost route must not be a symlink')
     try:
-        config = (root / 'bifrost-backend.json').read_text()
+        config = path.read_text()
     except FileNotFoundError:
         # An existing serving account can keep its previously configured route.
-        config = (root / 'config.json').read_text()
-    return json.loads(config)['port']
+        return {'port': json.loads((root / 'config.json').read_text())['port']}
+    route = json.loads(config, object_pairs_hook=unique_fields)
+    if (not isinstance(route, dict) or route.keys() - {'port', 'providers', 'speech'} or
+            type(route.get('speech', False)) is not bool or
+            ('port' not in route and route != {'speech': True}) or
+            ('port' in route and type(route['port']) is not int) or
+            ('providers' in route and not isinstance(route['providers'], dict))):
+        raise ValueError('Expected a port with optional providers, or a speech-only route')
+    return route
 
 
-def configuration(port):
-    if type(port) is not int or not 1024 <= port <= 65535 or port == PORT:
+def backend_port():
+    return backend_route()['port']
+
+
+def provider_config(port, providers, credential='env.AI_BOX_BACKEND_KEY'):
+    legacy = providers is None
+    if legacy:
+        providers = {'local': {'models': ['*'], 'requests': DEFAULT_REQUESTS}}
+    elif not isinstance(providers, dict) or not providers:
+        raise ValueError('Define at least one local provider')
+    routes, grants = {}, []
+    for name, policy in providers.items():
+        if (not re.fullmatch(r'local(?:-[a-z0-9]+)*', name) or len(name) > 64
+                or not isinstance(policy, dict) or policy.keys() != {'models', 'requests'}):
+            raise ValueError('Expected local or local-<name> with models and requests')
+        models, requests = policy['models'], policy['requests']
+        if not legacy:
+            if (not isinstance(models, list) or not models or
+                    not all(isinstance(m, str) and MODEL_ID.fullmatch(m) for m in models)
+                    or len(set(models)) != len(models)):
+                raise ValueError(f'{name} requires distinct, explicit model IDs')
+            if (not isinstance(requests, list) or not requests or
+                    not all(isinstance(r, str) and r in REQUESTS for r in requests)
+                    or len(set(requests)) != len(requests)):
+                raise ValueError(f'{name} requires valid, distinct inference operations')
+        key_id = 'ai-box-backend' if name == 'local' else f'ai-box-backend-{name}'
+        routes[name] = {
+            'keys': [{'id': key_id, 'name': 'local-llama' if name == 'local' else name,
+                      'value': credential, 'models': models, 'weight': 1}],
+            'network_config': {'base_url': f'http://127.0.0.1:{port}',
+                               'default_request_timeout_in_seconds': 600},
+            'custom_provider_config': {
+                'base_provider_type': 'openai',
+                'allowed_requests': dict.fromkeys(['list_models', *requests], True),
+            },
+        }
+        grants.append({'provider': name, 'allowed_models': models,
+                       'key_ids': [key_id], 'weight': 1})
+    return routes, grants
+
+
+def configuration(port=None, providers=None, speech=False):
+    if type(speech) is not bool:
+        raise ValueError('speech must be a boolean')
+    if speech and port is None and providers is None:
+        routes, grants = {}, []
+    elif type(port) is not int or not 1024 <= port <= 65535 or port == PORT:
         raise ValueError('Bifrost requires a valid loopback backend port other than 8081')
+    else:
+        routes, grants = provider_config(port, providers)
+    clients = [{
+        'id': 'ai-box-client', 'name': 'private-clients',
+        'value': 'env.AI_BOX_BIFROST_KEY', 'is_active': True,
+        'disable_content_logging': True, 'provider_configs': grants,
+    }]
+    if speech:
+        if port == SPEECH_PORT or 'local-stt' in routes:
+            raise ValueError('Speech reserves provider local-stt and loopback port 9070')
+        # Independent of the swap catalog and its credential. Do not grant TTS or chat.
+        stt, access = provider_config(SPEECH_PORT, {
+            'local-stt': {'models': [SPEECH_MODEL],
+                          'requests': ['transcription', 'transcription_stream']}},
+            credential='env.AI_BOX_SPEECH_KEY')
+        routes.update(stt)
+        grants.extend(access)
+        # Voice clients may discover and use just the resident transcription model.
+        clients.append({
+            'id': 'ai-box-speech-client', 'name': 'speech-clients',
+            'value': 'env.AI_BOX_SPEECH_CLIENT_KEY', 'is_active': True,
+            'disable_content_logging': True, 'provider_configs': access,
+        })
     return {
         '$schema': 'https://www.getbifrost.ai/schema',
         'source_of_truth': 'config.json',
@@ -50,20 +144,7 @@ def configuration(port):
             'allowed_origins': [],
             'max_request_body_size_mb': 8,
         },
-        'providers': {
-            'local': {
-                'keys': [{'id': 'ai-box-backend', 'name': 'local-llama',
-                          'value': 'env.AI_BOX_BACKEND_KEY', 'models': ['*'], 'weight': 1}],
-                'network_config': {'base_url': f'http://127.0.0.1:{port}',
-                                   'default_request_timeout_in_seconds': 600},
-                'custom_provider_config': {
-                    'base_provider_type': 'openai',
-                    'allowed_requests': {'list_models': True, 'chat_completion': True,
-                                         'chat_completion_stream': True,
-                                         'text_completion': True, 'text_completion_stream': True},
-                },
-            },
-        },
+        'providers': routes,
         'config_store': {'enabled': True, 'type': 'sqlite', 'config': {'path': './config.db'}},
         'logs_store': {'enabled': False},
         'framework': {'pricing': {
@@ -76,13 +157,7 @@ def configuration(port):
             'auth_config': {'is_enabled': True, 'admin_username': 'operator',
                             'admin_password': 'env.AI_BOX_BIFROST_ADMIN_PASSWORD',
                             'disable_auth_on_inference': False},
-            'virtual_keys': [{
-                'id': 'ai-box-client', 'name': 'private-clients',
-                'value': 'env.AI_BOX_BIFROST_KEY', 'is_active': True,
-                'disable_content_logging': True,
-                'provider_configs': [{'provider': 'local', 'allowed_models': ['*'],
-                                      'key_ids': ['ai-box-backend'], 'weight': 1}],
-            }],
+            'virtual_keys': clients,
         },
     }
 
@@ -99,15 +174,19 @@ def private_write(path, value):
         Path(name).unlink(missing_ok=True)
 
 
-def install(port):
-    config = configuration(port)
+def install(port=None, providers=None, speech=False):
+    config = configuration(port, providers, speech)
     root = directory()
     if root.is_symlink() or root.parent.is_symlink():
         raise ValueError('Bifrost private directories must not be symlinks')
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     root.chmod(0o700)
-    for filename, prefix, length in [('client-key', 'sk-bf-', 48),
-                                     ('admin-password', '', 48), ('encryption-key', '', 32)]:
+    credentials = [('client-key', 'sk-bf-', 48), ('admin-password', '', 48),
+                   ('encryption-key', '', 32)]
+    if speech:
+        credentials.append(('speech-key', '', 48))
+        credentials.append(('speech-client-key', 'sk-bf-', 48))
+    for filename, prefix, length in credentials:
         path = root / filename
         if path.is_symlink():
             raise ValueError('Bifrost credentials must not be symlinks')
@@ -135,15 +214,25 @@ def serve():
             raise ValueError('Host API firewall is not active; Bifrost listener refused')
         time.sleep(1)
     root = directory()
-    install(backend_port())
+    route = backend_route()
+    install(**route)
     # Do not inherit unrelated cloud API keys or proxy settings into Bifrost.
     env = {'PATH': '/usr/bin:/usr/sbin', 'HOME': str(Path.home()),
            'GOMEMLIMIT': '450MiB', 'GOTOOLCHAIN': 'local'}
-    for name, relative in ENV_FILES.items():
+    files = dict(ENV_FILES)
+    if 'port' not in route:
+        del files['AI_BOX_BACKEND_KEY']
+    if route.get('speech'):
+        files['AI_BOX_SPEECH_KEY'] = 'speech-key'
+        files['AI_BOX_SPEECH_CLIENT_KEY'] = 'speech-client-key'
+    for name, relative in files.items():
         path = root / relative
         if path.is_symlink() or not path.is_file():
             raise ValueError('Bifrost credential is absent or a symlink')
         env[name] = path.read_text().strip()
+    credentials = [env[name] for name in files]
+    if not all(credentials) or len(set(credentials)) != len(credentials):
+        raise ValueError('Bifrost credentials must be nonempty and distinct')
     os.umask(0o077)
     os.chdir(root)
     os.execve(BINARY, [BINARY, '-app-dir', str(root), '-host', '0.0.0.0',

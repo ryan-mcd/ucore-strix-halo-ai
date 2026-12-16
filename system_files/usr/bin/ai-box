@@ -21,6 +21,8 @@ def doctor():
     cmdline = Path('/proc/cmdline').read_text().strip()
     enforce = Path('/sys/fs/selinux/enforce')
     nodes = list(Path('/dev/dri').glob('renderD*'))
+    models = Path('/var/models')
+    npu = Path('/dev/accel/accel0')
     report.update(mem_total_gib=mem['MemTotal']/1024**2,
                   mem_available_gib=round(mem['MemAvailable']/1024**2,2),
                   cmdline=cmdline, selinux_enforcing=enforce.exists() and enforce.read_text().strip() == '1',
@@ -29,6 +31,11 @@ def doctor():
                                    'vendor': (Path('/sys/class/drm')/p.name/'device/vendor').read_text().strip()
                                    if (Path('/sys/class/drm')/p.name/'device/vendor').exists() else 'unknown'} for p in nodes],
                   rootless=os.geteuid() != 0,
+                  kfd_accessible=os.access('/dev/kfd', os.R_OK | os.W_OK),
+                  npu={'path': str(npu), 'accessible': os.access(npu, os.R_OK | os.W_OK)},
+                  model_storage={'path': str(models),
+                                 'accessible': not models.is_symlink() and models.is_dir()
+                                 and os.access(models, os.R_OK | os.W_OK | os.X_OK)},
                   tools={x: bool(shutil.which(x)) for x in ('podman','crun','pasta','systemctl')})
     for module, name in [('ttm','pages_limit'),('amdgpu','gttsize')]:
         path=Path(f'/sys/module/{module}/parameters/{name}')

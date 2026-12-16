@@ -44,6 +44,7 @@ class DoctorPreflight(unittest.TestCase):
         report = self.report()
         self.assertEqual(report['ttm.pages_limit'], '33554432')
         self.assertEqual(report['amdgpu.gttsize'], '-1')
+        self.assertEqual(report['model_storage']['path'], '/var/models')
         self.assertTrue(report['ready'])
 
     def test_pasta_is_required_and_removed_slirp_is_not_a_prerequisite(self):

@@ -1,0 +1,185 @@
+{
+  "$schema": "https://www.getbifrost.ai/schema",
+  "source_of_truth": "config.json",
+  "encryption_key": "env.AI_BOX_BIFROST_ENCRYPTION_KEY",
+  "client": {
+    "enforce_auth_on_inference": true,
+    "allow_direct_keys": false,
+    "enable_logging": false,
+    "disable_content_logging": true,
+    "allow_per_request_content_storage_override": false,
+    "allowed_origins": [],
+    "max_request_body_size_mb": 8
+  },
+  "providers": {
+    "local-agent": {
+      "keys": [
+        {
+          "id": "ai-box-backend-local-agent",
+          "name": "local-agent",
+          "value": "env.AI_BOX_BACKEND_KEY",
+          "models": [
+            "qwen4-35b-a3b",
+            "qwen3.8-flash-next",
+            "inkling-2-mini"
+          ],
+          "weight": 1
+        }
+      ],
+      "network_config": {
+        "base_url": "http://127.0.0.1:8080",
+        "default_request_timeout_in_seconds": 600
+      },
+      "custom_provider_config": {
+        "base_provider_type": "openai",
+        "allowed_requests": {
+          "list_models": true,
+          "chat_completion": true,
+          "chat_completion_stream": true,
+          "responses": true,
+          "responses_stream": true
+        }
+      }
+    },
+    "local-chat": {
+      "keys": [
+        {
+          "id": "ai-box-backend-local-chat",
+          "name": "local-chat",
+          "value": "env.AI_BOX_BACKEND_KEY",
+          "models": [
+            "qwen4-35b-a3b",
+            "inkling-2-mini"
+          ],
+          "weight": 1
+        }
+      ],
+      "network_config": {
+        "base_url": "http://127.0.0.1:8080",
+        "default_request_timeout_in_seconds": 600
+      },
+      "custom_provider_config": {
+        "base_provider_type": "openai",
+        "allowed_requests": {
+          "list_models": true,
+          "chat_completion": true,
+          "chat_completion_stream": true
+        }
+      }
+    },
+    "local-stt": {
+      "keys": [
+        {
+          "id": "ai-box-backend-local-stt",
+          "name": "local-stt",
+          "value": "env.AI_BOX_SPEECH_KEY",
+          "models": [
+            "cohere-transcribe-2-nano"
+          ],
+          "weight": 1
+        }
+      ],
+      "network_config": {
+        "base_url": "http://127.0.0.1:9070",
+        "default_request_timeout_in_seconds": 600
+      },
+      "custom_provider_config": {
+        "base_provider_type": "openai",
+        "allowed_requests": {
+          "list_models": true,
+          "transcription": true,
+          "transcription_stream": true
+        }
+      }
+    }
+  },
+  "config_store": {
+    "enabled": true,
+    "type": "sqlite",
+    "config": {
+      "path": "./config.db"
+    }
+  },
+  "logs_store": {
+    "enabled": false
+  },
+  "framework": {
+    "pricing": {
+      "pricing_url": "file:///usr/share/ai-box/bifrost/empty-catalog.json",
+      "model_parameters_url": "file:///usr/share/ai-box/bifrost/empty-catalog.json",
+      "mcp_library_sync_interval": 0,
+      "live_models_sync_interval": 0
+    }
+  },
+  "governance": {
+    "auth_config": {
+      "is_enabled": true,
+      "admin_username": "operator",
+      "admin_password": "env.AI_BOX_BIFROST_ADMIN_PASSWORD",
+      "disable_auth_on_inference": false
+    },
+    "virtual_keys": [
+      {
+        "id": "ai-box-client",
+        "name": "private-clients",
+        "value": "env.AI_BOX_BIFROST_KEY",
+        "is_active": true,
+        "disable_content_logging": true,
+        "provider_configs": [
+          {
+            "provider": "local-agent",
+            "allowed_models": [
+              "qwen4-35b-a3b",
+              "qwen3.8-flash-next",
+              "inkling-2-mini"
+            ],
+            "key_ids": [
+              "ai-box-backend-local-agent"
+            ],
+            "weight": 1
+          },
+          {
+            "provider": "local-chat",
+            "allowed_models": [
+              "qwen4-35b-a3b",
+              "inkling-2-mini"
+            ],
+            "key_ids": [
+              "ai-box-backend-local-chat"
+            ],
+            "weight": 1
+          },
+          {
+            "provider": "local-stt",
+            "allowed_models": [
+              "cohere-transcribe-2-nano"
+            ],
+            "key_ids": [
+              "ai-box-backend-local-stt"
+            ],
+            "weight": 1
+          }
+        ]
+      },
+      {
+        "id": "ai-box-speech-client",
+        "name": "speech-clients",
+        "value": "env.AI_BOX_SPEECH_CLIENT_KEY",
+        "is_active": true,
+        "disable_content_logging": true,
+        "provider_configs": [
+          {
+            "provider": "local-stt",
+            "allowed_models": [
+              "cohere-transcribe-2-nano"
+            ],
+            "key_ids": [
+              "ai-box-backend-local-stt"
+            ],
+            "weight": 1
+          }
+        ]
+      }
+    ]
+  }
+}
