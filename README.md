@@ -85,6 +85,8 @@ python3 -m unittest discover -s tests -v
 bash -n build_files/build.sh
 ```
 
+Two tests also run the Podman user generator when installed. The [shared validation job](.github/workflows/validate.yml) requires it on Ubuntu 26.04. Podman 5.7 and 6.2 generate both services. Ubuntu 24.04's Podman 4.9 rejects `Entrypoint=` and `GroupAdd=`.
+
 Documentation validation runs in the documentation project using its `requirements-dev.txt`. To explicitly validate both checkouts with an interpreter that has those dependencies, run `python3 scripts/validate.py --docs ../ucore-strix-halo-ai-docs`.
 
 ## Build

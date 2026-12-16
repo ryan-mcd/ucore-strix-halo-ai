@@ -6,6 +6,7 @@ on:
     paths:
       - "workloads/cohere-npu/**"
       - ".github/workflows/build-cohere-npu.yml"
+      - ".github/workflows/validate.yml"
       - ".github/workflows/publish.yml"
       - "tests/test_speech_workload.py"
   push:
@@ -13,6 +14,7 @@ on:
     paths:
       - "workloads/cohere-npu/**"
       - ".github/workflows/build-cohere-npu.yml"
+      - ".github/workflows/validate.yml"
       - ".github/workflows/publish.yml"
       - "!**/*.md"
   schedule:

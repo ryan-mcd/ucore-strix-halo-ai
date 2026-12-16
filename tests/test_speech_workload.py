@@ -84,8 +84,10 @@ class SpeechInstallation(unittest.TestCase):
                          'Podman user generator unavailable')
     def test_generated_unit_exposes_only_the_authenticated_api(self):
         result = subprocess.run(['/usr/lib/systemd/user-generators/podman-user-generator',
-                                 '--user', '--dryrun'], capture_output=True, text=True, check=True,
+                                 '--user', '--dryrun'], capture_output=True, text=True,
                                 env=dict(os.environ, QUADLET_UNIT_DIRS=str(SOURCE)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, r'--group-add[= ]keep-groups(?: |$)')
         self.assertEqual(result.stdout.count('--publish '), 1)
         self.assertIn('--publish 127.0.0.1:9070:9070', result.stdout)
         self.assertNotIn('52625', result.stdout)

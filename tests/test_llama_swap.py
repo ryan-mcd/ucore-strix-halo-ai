@@ -297,11 +297,13 @@ class SharedRouter(unittest.TestCase):
                          'Podman user generator unavailable')
     def test_podman_generates_rootless_service(self):
         result = subprocess.run(['/usr/lib/systemd/user-generators/podman-user-generator',
-                                 '--user', '--dryrun'], capture_output=True, text=True, check=True,
+                                 '--user', '--dryrun'], capture_output=True, text=True,
                                 env=dict(os.environ, QUADLET_UNIT_DIRS=str(swap.QUADLET.parent)))
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('ai-box-llama-swap.service', result.stdout)
         command, = [s for s in result.stdout.splitlines() if s.startswith('ExecStart=')]
         self.assertIn('podman run ', command)
+        self.assertRegex(command, r'--entrypoint[= ]/app/llama-swap(?: |$)')
         self.assertIn(swap.image(), command)
         self.assertIn('--publish 127.0.0.1:${AI_BOX_SWAP_PORT}:8080', command)
         self.assertIn('--network pasta:--no-map-gw,--map-guest-addr,none,-T,${AI_BOX_SWAP_ENGINES},'
