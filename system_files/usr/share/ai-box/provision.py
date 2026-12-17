@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import resource
 import secrets
 import stat
 import subprocess
@@ -22,6 +23,7 @@ DRM = Path('/sys/class/drm')
 DEVICES = Path('/dev/dri')
 GROUPS = Path('/etc/group')
 SUBIDS = Path('/etc')
+SYSTEM_UNITS = Path('/etc/systemd/system')
 ACCOUNT = re.compile(r'[a-z_][a-z0-9_-]{0,31}\Z')
 
 
@@ -215,6 +217,31 @@ def check_access(service):
         raise ValueError(f'Host preflight failed; run ai-box doctor as {service.pw_name}') from None
 
 
+def configure_memlock(service):
+    # This is a ceiling for the serving user's services, not a workload launch.
+    # Persist it per account so the system manager applies it after every reboot.
+    unit = f'user@{service.pw_uid}.service'
+    with directory(SYSTEM_UNITS / f'{unit}.d') as fd:
+        # Sort after the older 90-ai-box-npu.conf manager ceiling. The speech
+        # workload still applies its own smaller per-service limit.
+        write_at(fd, '99-ai-box-memlock.conf', '[Service]\nLimitMEMLOCK=infinity\n', mode=0o644)
+    run(['systemctl', 'daemon-reload'])
+
+
+def refresh_memlock(service):
+    # daemon-reload leaves an existing manager's process limits unchanged.
+    # Raise them in place, avoiding a restart of the gateway and other user units.
+    unit = f'user@{service.pw_uid}.service'
+    value = run(['systemctl', 'show', '--property=MainPID', '--value', unit]).stdout.strip()
+    if not value.isdecimal() or int(value) <= 1:
+        raise ValueError('Serving user manager has no valid main PID')
+    pid = int(value)
+    if Path(f'/proc/{pid}').stat().st_uid != service.pw_uid:
+        raise ValueError('Serving user manager PID has an unexpected owner')
+    resource.prlimit(pid, resource.RLIMIT_MEMLOCK,
+                    (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+
+
 def provision(service, check=False, repair=False):
     expected = identity(service)
     try:
@@ -234,13 +261,15 @@ def provision(service, check=False, repair=False):
     changed = gpu_membership(service)
     subordinate_ids(service)
     run(['loginctl', 'enable-linger', service.pw_name])
+    configure_memlock(service)
     # A manager started before membership changes must reacquire its groups.
     action = 'restart' if changed else 'start'
     run(['systemctl', action, f'user@{service.pw_uid}.service'])
+    refresh_memlock(service)
     check_access(service)
     with directory(STATE) as fd:
         write_at(fd, 'provisioned.json', json.dumps(expected, indent=2) + '\n')
-    print('GPU access, rootless Podman, and linger are ready for the serving account.')
+    print('GPU access, rootless Podman, linger and the memory-lock ceiling are ready.')
 
 
 def main():

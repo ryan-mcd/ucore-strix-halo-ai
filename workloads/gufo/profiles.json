@@ -1,0 +1,33 @@
+{
+  "runtime": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:da68a18fa6e9253d8ca1f1543c1a64fbcb3163004b234aff6e08d902399368cc",
+  "version": "0.42.0",
+  "models": {
+    "qwen4-35b-a3b": {
+      "context": 65536,
+      "sessions": 3,
+      "speculative": "dflash2",
+      "model": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+      "drafter": "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf",
+      "projector": "mmproj-BF16.gguf",
+      "files": [
+        {"path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "repo": "unsloth/Qwen4-35B-A3B-GGUF", "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad", "size": 24719106144, "sha256": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6"},
+        {"path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", "repo": "unsloth/Qwen4-35B-A3B-GGUF", "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad", "size": 11520258240, "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"},
+        {"path": "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf", "repo": "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF", "revision": "66d7eb473e4a26ce6331e7cf78a2551b439e341a", "size": 240356608, "sha256": "a03cca1d7211e663fd032689fe8c128c7d7e8cb47f19632747875fa75cee0cac"},
+        {"path": "mmproj-BF16.gguf", "repo": "unsloth/Qwen4-35B-A3B-GGUF", "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad", "size": 902822144, "sha256": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"}
+      ]
+    },
+    "inkling-2-mini": {
+      "context": 65536,
+      "sessions": 3,
+      "speculative": "dflash2",
+      "model": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+      "drafter": "Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+      "projector": "mmproj-BF16.gguf",
+      "files": [
+        {"path": "Inkling-2-Mini-UD-Q4_K_XL.gguf", "repo": "unsloth/Inkling-2-Mini-GGUF", "revision": "8078d149286eec7193795413b9e0643da6d11fa1", "size": 17629760736, "sha256": "e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3"},
+        {"path": "Inkling-2-Mini-DFlash2-Q4_K_M.gguf", "repo": "gufo-org/Inkling-2-Mini-DFlash2-GGUF", "revision": "96e03104870e60b3ac1220ed24150bba9c4eb5a6", "size": 300207584, "sha256": "cdc7f89ee6e257a3639ec2a2eec202931ad83ef5c757d7885f6f32b4173ed421"},
+        {"path": "mmproj-BF16.gguf", "repo": "unsloth/Inkling-2-Mini-GGUF", "revision": "8078d149286eec7193795413b9e0643da6d11fa1", "size": 641805760, "sha256": "2c165c78790e78a3f45a2d1e9e931083e52ee69d45ff2a0dc9c281fdf1a666e7"}
+      ]
+    }
+  }
+}

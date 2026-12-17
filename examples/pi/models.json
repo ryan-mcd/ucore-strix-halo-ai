@@ -1,0 +1,91 @@
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "ai-box-lan": {
+      "baseUrl": "http://ai-box.local:8081/v1",
+      "api": "openai-completions",
+      "apiKey": "$AI_BOX_BIFROST_KEY",
+      "authHeader": true,
+      "compat": {
+        "supportsStore": false,
+        "supportsDeveloperRole": false,
+        "supportsReasoningEffort": true,
+        "thinkingFormat": "openai",
+        "maxTokensField": "max_tokens"
+      },
+      "models": [
+        {
+          "id": "local-agent/qwen4-35b-a3b",
+          "name": "Qwen4 35B A3B",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 65536,
+          "maxTokens": 16384
+        },
+        {
+          "id": "local-agent/inkling-2-mini",
+          "name": "Inkling 2 Mini",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 65536,
+          "maxTokens": 16384
+        }
+      ]
+    },
+    "ai-box-tail": {
+      "baseUrl": "http://ai-box:8081/v1",
+      "api": "openai-completions",
+      "apiKey": "$AI_BOX_BIFROST_KEY",
+      "authHeader": true,
+      "compat": {
+        "supportsStore": false,
+        "supportsDeveloperRole": false,
+        "supportsReasoningEffort": true,
+        "thinkingFormat": "openai",
+        "maxTokensField": "max_tokens"
+      },
+      "models": [
+        {
+          "id": "local-agent/qwen4-35b-a3b",
+          "name": "Qwen4 35B A3B",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 65536,
+          "maxTokens": 16384
+        },
+        {
+          "id": "local-agent/inkling-2-mini",
+          "name": "Inkling 2 Mini",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 65536,
+          "maxTokens": 16384
+        }
+      ]
+    }
+  }
+}

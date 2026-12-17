@@ -23,7 +23,11 @@ Create a dedicated unprivileged account, then run `sudo ai-box-provision --servi
 
 ## Configuration examples
 
+The [Gufo workload](workloads/gufo/README.md) installs verified Qwen4 and Inkling 4-bit profiles with 64K contexts, three sessions and DFlash2, running privately inside the authenticated llama-swap network namespace.
+
 [Choose a route and try sample requests](examples/README.md). The [combined Bifrost route](examples/ai-box/bifrost-backend.json) and [llama-swap catalog](examples/ai-box/llama-swap/config.json) mirror the serving account's `~/.config/ai-box/` directory. Separate [language-only](examples/routes/swap-only.json), [speech-only](examples/routes/speech-only.json) and [single-engine](examples/routes/single-backend.json) files cover smaller setups.
+
+[Connect Pi over LAN or Tailscale](examples/README.md#connect-pi) using [models.json](examples/pi/models.json). [Add a remote coding machine](examples/README.md#add-a-remote-inference-machine) with a separate authenticated provider. Local model swaps do not manage remote engines.
 
 ## Route to an existing backend
 
@@ -35,7 +39,7 @@ Run `ujust` on the host to list image-provided operator recipes. `ujust tailscal
 
 ## Switch models on demand
 
-The image supplies a [rootless Podman Quadlet](system_files/usr/share/containers/users/ai-box-llama-swap.container) for llama-swap. Its generated user service skips startup unless **`/home/${serving_account}/.config/ai-box/llama-swap/config.json`** and the explicit Bifrost route both exist and are nonempty. The unit uses `%h` to resolve the serving account's home, including `/var/home` on uCore. A port-only Bifrost route continues to work with a single backend.
+The image supplies a [rootless Podman Quadlet](system_files/usr/share/containers/systemd/users/ai-box-llama-swap.container) for llama-swap. Its generated user service skips startup unless **`/home/${serving_account}/.config/ai-box/llama-swap/config.json`** and the explicit Bifrost route both exist and are nonempty. The unit uses `%h` to resolve the serving account's home, including `/var/home` on uCore. A port-only Bifrost route continues to work with a single backend.
 
 1. As administrator, after configuring the serving account, run `sudo ai-box-provision --model-storage` to create **`/var/models`** owned by that account with mode 0700. The helper leaves existing directories and files untouched and rejects symlinks, other owners and other modes. For a dedicated disk, mount it first and prepare its root with that owner and mode.
 2. As the serving account, run `ai-box-llama-swap init` to verify storage and prepare the private config directory and backend key. It leaves the catalog absent on a fresh account. `ai-box doctor` reports model storage and KFD access. Operators place verified weights under `/var/models`.
@@ -44,7 +48,7 @@ Keep both JSON files private (mode 0600). Back up any existing route first. Use 
 
 Clients select `local-agent/qwen4-35b-a3b` on port 8081 and llama-swap receives `qwen4-35b-a3b`. The `local-chat` provider can reuse that same process. Different launch settings require distinct IDs. Bifrost can translate Responses into Chat Completions on a chat-only provider. These settings select upstream operations and cannot enforce strict client URL restrictions.
 
-Replace each command with a trusted foreground launcher. The companion user service `ai-box-swap-engines.service` runs the selected command on the host with `AI_BOX_MODELS_DIR` and an assigned port beginning at 10001. The router selects a model by opening its private pipe. It has no Podman socket, model mount or GPU access. Publish engines only on `127.0.0.1`, authenticate inference with the backend key file, permit the readiness probe and release the GPU on stop. Keep an engine that ignores credentials inside an isolated network with an authenticated adapter. Never put secrets in commands. See the [llama-swap guide](../ucore-strix-halo-ai-docs/knowledge/operations/llama-swap.md) for the launcher contract and verification.
+Replace each command with a trusted foreground launcher. The companion user service `ai-box-swap-engines.service` runs the selected command on the host with `AI_BOX_MODELS_DIR` and an assigned port beginning at 10001. The router selects a model by opening its private pipe. It has no Podman socket, model mount or GPU access. Gufo entries set `"network": "router"`. They join the router's network namespace, bind the assigned port on private loopback and publish no engine port. Other launchers default to `"host"` and must authenticate their host-loopback endpoint. Permit the readiness probe and release the GPU on stop. Never put secrets in commands. See the [llama-swap guide](../ucore-strix-halo-ai-docs/knowledge/operations/llama-swap.md) for the launcher contract and verification.
 
 For an existing native installation, stop the old service and move the private `~/.config/ai-box/llama-swap.json` catalog to `~/.config/ai-box/llama-swap/config.json` if the destination is absent. The old generated YAML files are ignored.
 
@@ -95,4 +99,4 @@ On a Linux builder with Podman and Just, run `just build`. CI validates the work
 
 Dependabot checks GitHub Actions, the uCore and Bifrost references in `Containerfile`, and the Ubuntu base in `workloads/cohere-npu/Containerfile`. Both images use a [shared publisher](.github/workflows/publish.yml) with separate GHCR destinations. Bifrost's `build_files/bifrost/source.json` preserves the original reviewed release baseline separately from the current build pin. Image builds check host hardware support, the provisioning unit, Podman networking, and the actual Bifrost binary against a synthetic authenticated backend. See [CI and dependency maintenance](../ucore-strix-halo-ai-docs/knowledge/operations/ci.md) for the release flow and validation limits.
 
-The [Quadlet’s `Image=` line](system_files/usr/share/containers/users/ai-box-llama-swap.container#L16) pins the Linux AMD64 llama-swap OCI manifest. Maintain this digest manually. The image build checks user-unit generation without downloading llama-swap. On a test host with rootless Podman, the image's Bifrost binary and ports 10001–10003 free, run `python3 scripts/check_llama_swap.py` to exercise both real routers against disposable engines.
+The [Quadlet’s `Image=` line](system_files/usr/share/containers/systemd/users/ai-box-llama-swap.container#L16) pins the Linux AMD64 llama-swap OCI manifest. Maintain this digest manually. The image build checks user-unit generation without downloading llama-swap. On a test host with rootless Podman, the image's Bifrost binary and ports 10001–10003 free, run `python3 scripts/check_llama_swap.py` to exercise both real routers against disposable engines.

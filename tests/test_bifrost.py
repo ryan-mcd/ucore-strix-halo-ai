@@ -172,6 +172,58 @@ class BifrostConfiguration(unittest.TestCase):
             (root / 'bifrost-backend.json').write_text(json.dumps({'port': 9000}))
             self.assertEqual(bifrost.backend_port(), 9000)
 
+    def test_remote_credentials_are_private_and_scoped_to_one_provider(self):
+        policy = {'address': '100.101.102.103', 'port': 8080,
+                  'models': ['coder'], 'requests': ['chat_completion']}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)):
+            root = bifrost.directory()
+            root.mkdir(parents=True)
+            route = {'remotes': {'cuda-coding': policy}, 'speech': True}
+            (root.parent / 'bifrost-backend.json').write_text(json.dumps(route))
+            key = root / 'remote-cuda-coding-key'
+            with patch.object(bifrost.sys, 'platform', 'linux'), \
+                    patch.object(bifrost.os, 'geteuid', return_value=1000), \
+                    patch.object(bifrost.subprocess, 'run') as run, patch.object(bifrost.os, 'execve') as execute, \
+                    patch.object(bifrost.os, 'chdir'), patch.object(bifrost.os, 'umask'):
+                run.return_value.returncode = 0
+                with self.assertRaisesRegex(ValueError, 'private remote'):
+                    bifrost.serve()
+                key.symlink_to(root / 'client-key')
+                with self.assertRaisesRegex(ValueError, 'private remote'):
+                    bifrost.serve()
+                key.unlink()
+                key.write_text('r' * 48)
+                key.chmod(0o644)
+                with self.assertRaisesRegex(ValueError, 'private remote'):
+                    bifrost.serve()
+                execute.assert_not_called()
+                key.chmod(0o600)
+                bifrost.serve()
+                env = execute.call_args.args[2]
+                self.assertNotIn('AI_BOX_BACKEND_KEY', env)
+                self.assertEqual(env['AI_BOX_REMOTE_CUDA_CODING_KEY'], 'r' * 48)
+                config = (root / 'config.json').read_text()
+                self.assertNotIn('r' * 48, config)
+                general, voice = json.loads(config)['governance']['virtual_keys']
+                self.assertEqual(len(general['provider_configs']), 2)
+                self.assertEqual([g['provider'] for g in voice['provider_configs']], ['local-stt'])
+                key.write_text(env['AI_BOX_BIFROST_KEY'])
+                with self.assertRaisesRegex(ValueError, 'distinct'):
+                    bifrost.serve()
+
+    def test_remote_targets_are_explicit_and_cannot_override_local_routes(self):
+        policy = {'address': '192.168.1.20', 'port': 8080,
+                  'models': ['coder'], 'requests': ['chat_completion']}
+        for field, value in [('address', '127.0.0.1'), ('address', '169.254.169.254'),
+                             ('address', '1.1.1.1'), ('address', '10.0.0.1/path'),
+                             ('address', 1), ('port', True), ('port', 65536),
+                             ('models', ['*']), ('requests', ['admin']), ('key', 'plaintext')]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                bifrost.configuration(8080, remotes={'cuda-coding': dict(policy, **{field: value})})
+        for name in ['local', 'local-agent', '../other', 'cuda_coding']:
+            with self.assertRaises(ValueError):
+                bifrost.configuration(8080, remotes={name: policy})
+
     def test_firewall_policy_and_pinned_binary_match_image_integration(self):
         source = json.loads((ROOT / 'build_files/bifrost/source.json').read_text())
         self.assertEqual(source['image_source'], 'Containerfile')

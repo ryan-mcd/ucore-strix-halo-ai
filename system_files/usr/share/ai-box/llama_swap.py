@@ -14,7 +14,10 @@ import tempfile
 import bifrost
 import swap_engines
 
-QUADLET = Path(__file__).resolve().parents[1] / 'containers/users/ai-box-llama-swap.container'
+SHARE = Path(__file__).resolve().parents[1]
+QUADLET = SHARE / 'containers/systemd/users/ai-box-llama-swap.container'
+if not QUADLET.exists():
+    QUADLET = SHARE / 'containers/users/ai-box-llama-swap.container'
 MOUNT = Path('/etc/ai-box-swap')
 FIRST_PORT = 10001
 MODEL_DIR = Path('/var/models')
@@ -88,7 +91,8 @@ def render(route, catalog, key):
     for port, name in enumerate(sorted(ids), FIRST_PORT):
         spec = catalog['models'][name]
         if (not isinstance(spec, dict) or spec.keys() - {'cmd', 'cmdStop', 'checkEndpoint',
-                                                        'useModelName', 'ttl'}
+                                                        'useModelName', 'ttl', 'network'}
+                or spec.get('network', 'host') not in ('router', 'host')
                 or not isinstance(spec.get('cmd'), str) or '${PORT}' not in spec['cmd']
                 or any(not isinstance(v, str) or not v.strip()
                        for k, v in spec.items() if k != 'ttl')
@@ -96,7 +100,9 @@ def render(route, catalog, key):
                 or type(spec.get('ttl', 0)) is not int or spec.get('ttl', 0) < 0):
             raise ValueError(f'Invalid launch settings for {name}')
         launchers[str(port)] = swap_engines.commands(spec, name, port)
-        settings = {k: v for k, v in spec.items() if k not in ('cmd', 'cmdStop')}
+        if spec.get('network') == 'router':
+            launchers[str(port)]['network'] = 'router'
+        settings = {k: v for k, v in spec.items() if k not in ('cmd', 'cmdStop', 'network')}
         models[name] = dict(settings, cmd=f'/usr/bin/cat {MOUNT}/${{PORT}}',
                             proxy='http://127.0.0.1:${PORT}')
     auth = {'keys': [{'name': 'bifrost', 'key': 'sha256:' + hashlib.sha256(key.encode()).hexdigest(),
@@ -165,9 +171,17 @@ def prepare():
         os.mkfifo(router / slot, mode=0o600)
     # Only router/ is mounted in the container.
     bifrost.private_write(root / 'launchers.json', json.dumps(launchers) + '\n')
-    ports = str(FIRST_PORT)
-    if len(launchers) > 1:
-        ports += f'-{FIRST_PORT + len(launchers) - 1}'
+    # pasta -T binds inside the namespace. Leave shared engine ports free.
+    ranges = []
+    for slot, launcher in launchers.items():
+        if launcher.get('network') == 'router':
+            continue
+        number = int(slot)
+        if ranges and ranges[-1][1] + 1 == number:
+            ranges[-1][1] = number
+        else:
+            ranges.append([number, number])
+    ports = ',-T,'.join(str(a) if a == b else f'{a}-{b}' for a, b in ranges) or 'none'
     bifrost.private_write(root / 'listen.env',
                           f'AI_BOX_SWAP_PORT={port}\nAI_BOX_SWAP_ENGINES={ports}\n')
 

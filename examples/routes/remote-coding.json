@@ -1,0 +1,17 @@
+{
+  "port": 8080,
+  "providers": {
+    "local-agent": {
+      "models": ["qwen4-35b-a3b", "inkling-2-mini"],
+      "requests": ["chat_completion", "chat_completion_stream", "responses", "responses_stream"]
+    }
+  },
+  "remotes": {
+    "cuda-coding": {
+      "address": "100.101.102.103",
+      "port": 8080,
+      "models": ["coding-model"],
+      "requests": ["chat_completion", "chat_completion_stream"]
+    }
+  }
+}

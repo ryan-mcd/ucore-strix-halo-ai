@@ -1,5 +1,7 @@
 # Serving account configuration
 
+For the packaged Qwen4 and Inkling profiles, follow the [Gufo workload](../workloads/gufo/README.md). Its installer supplies the foreground launcher and verified model assets, then merges the serving account's routes and catalog.
+
 The [ai-box directory](ai-box/) mirrors `~/.config/ai-box/` for the unprivileged serving account. On uCore, `~` may resolve to `/var/home/<account>`. Choose one route for `bifrost-backend.json`.
 
 | Setup | Route file | Additional files |
@@ -26,8 +28,8 @@ These are proposed IDs for the Unsloth Qwen4 35B-A3B and Qwen3.8 Flash-Next vari
 ## Configure switching
 
 1. Prepare the [serving account and model storage](../README.md#switch-models-on-demand). Run `ai-box-llama-swap init` as that account. This creates the private directory and backend key without activating a catalog.
-2. Edit a private copy of the catalog. **`./.local/bin/serve-gufo` is a placeholder** for an operator-provided foreground launcher relative to the serving user's home. It receives the catalog ID and assigned port, and reads verified weights under `AI_BOX_MODELS_DIR` (`/var/models`). `ttl` is an example idle timeout in seconds. Substitute your engine command and readiness path. Each model needs the same ID on both sides or an explicit `useModelName` for the engine.
-3. Publish only an authenticated endpoint on the assigned loopback port. [Gufo](https://gufo.blog/docs/0.42.0/server) ignores keys, so keep its listener inside an isolated network behind an authenticated adapter. The launcher must handle shutdown and release the GPU. Keep credentials out of commands.
+2. Edit a private copy of the catalog. The packaged `./.local/bin/serve-gufo` serves Qwen4 and Inkling. Remove Flash-Next from both inputs unless you supply a launcher and assets for it. It receives the catalog ID and assigned port, and reads verified weights under `AI_BOX_MODELS_DIR` (`/var/models`). `ttl` is an example idle timeout in seconds. Substitute your engine command and readiness path. Each model needs the same ID on both sides or an explicit `useModelName` for the engine.
+3. For `"network": "router"`, join `--network=container:ai-box-llama-swap` and bind the assigned port inside that namespace on 127.0.0.1. Publish no engine ports. Only trusted engines belong here. For a legacy launcher listening on host loopback, omit the field or select `"host"` and require backend authentication. The launcher must handle shutdown and release the GPU. Keep credentials out of commands.
 4. Back up existing private files first. From the repository root on a **fresh** account, the following installs the language route. Replace `$catalog` with the path to your edited copy.
 
 ```sh
@@ -72,3 +74,30 @@ bifrost_request --json @examples/requests/responses.json "$BIFROST_URL/responses
 ```
 
 The [chat request](requests/chat.json) selects Inkling and the [Responses request](requests/responses.json) selects Qwen4. See the [recording upload and Home Assistant instructions](../workloads/cohere-npu/README.md#transcribe-a-recording) for the speech-only client key.
+
+
+## Connect Pi
+
+On the client, copy [models.json](pi/models.json) to `~/.pi/agent/models.json`. Merge its two provider entries if that file already exists. Replace `ai-box.local` with the appliance LAN address and `ai-box` with its Tailscale address or MagicDNS name. The URL ends in `:8081/v1` in both cases. The provider names deliberately select the connection. Pi does not fail over between them.
+
+Set `AI_BOX_BIFROST_KEY` from a private copy of the general Bifrost client key. Use the serving account's `~/.config/ai-box/bifrost/client-key`. Keep backend and admin credentials on the appliance. With a private client-side file at the path below, run
+
+```sh
+export AI_BOX_BIFROST_KEY="$(cat ~/.config/ai-box/bifrost/client-key)"
+pi --list-models ai-box
+pi --provider ai-box-tail --model local-agent/qwen4-35b-a3b
+pi --provider ai-box-lan --model local-agent/inkling-2-mini
+```
+
+The [Pi model configuration](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/models.md) targets OpenAI Chat Completions. Both providers offer both models, image input, a 65,536-token context and a 16,384-token client output limit. Direct LAN HTTP carries the bearer token and prompts in cleartext. Prefer Tailscale for private transport.
+
+## Add a remote inference machine
+
+The [coding example](routes/remote-coding.json) includes both deployed local models and a sample `cuda-coding` provider. Merge only the `remotes` object into an existing `~/.config/ai-box/bifrost-backend.json` to preserve the current local and speech routes. A remote-only gateway can omit `port` and `providers`. Remote models never enter the local llama-swap catalog.
+
+1. Configure an authenticated OpenAI-compatible endpoint on the second machine, for example its own llama-swap. Limit access to the gateway over Tailscale. Use a distinct inference-only key scoped to its models.
+2. Replace the example address, port and model IDs. Each remote uses HTTP at a literal RFC 1918 or Tailscale-range IPv4 address and port 1024–65535. Use a name such as `cuda-coding` with lowercase hyphen-separated segments. The `local` prefix is reserved. Select only operations that the backend supports.
+3. As the serving account, put the matching private key in `~/.config/ai-box/bifrost/remote-cuda-coding-key` with mode 0600. The filename follows `remote-PROVIDER-key`. Each provider needs a distinct 32–256 character printable ASCII token without spaces. Keep the token out of JSON. Missing or invalid credentials prevent gateway startup.
+4. Restart `ai-box-bifrost.service` with `systemctl --user restart ai-box-bifrost.service`. Select `cuda-coding/coding-model` through the same gateway client key. The speech-only key stays restricted to transcription. Add this model to Pi only after confirming its context size and supported features.
+
+To exercise the real Bifrost binary against two synthetic endpoints without contacting a remote host, run `unshare --user --map-root-user --net python3 scripts/check_remote_bifrost.py` on a Linux host with the image's binary and user namespaces.

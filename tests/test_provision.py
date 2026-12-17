@@ -132,11 +132,44 @@ class ProvisionBoundaries(unittest.TestCase):
              patch.object(provision, 'run', return_value=SimpleNamespace(stdout='Enforcing')), \
              patch.object(provision, 'gpu_membership'), \
              patch.object(provision, 'subordinate_ids'), \
+             patch.object(provision, 'configure_memlock'), \
+             patch.object(provision, 'refresh_memlock'), \
              patch.object(provision, 'directory') as directory:
             with self.assertRaisesRegex(ValueError, 'Rootless Podman'):
                 provision.provision(self.serving)
             directory.assert_not_called()
         self.assertFalse((self.root / 'provisioned.json').exists())
+
+    def test_memlock_update_validates_the_manager_identity_without_restarting_it(self):
+        with patch.object(provision, 'run', return_value=SimpleNamespace(stdout='1234\n')) as run, \
+             patch.object(Path, 'stat', return_value=SimpleNamespace(st_uid=self.serving.pw_uid)), \
+             patch.object(provision.resource, 'prlimit') as limit:
+            provision.refresh_memlock(self.serving)
+            run.assert_called_once_with(['systemctl', 'show', '--property=MainPID', '--value',
+                                         'user@10083.service'])
+            unlimited = provision.resource.RLIM_INFINITY
+            limit.assert_called_once_with(1234, provision.resource.RLIMIT_MEMLOCK,
+                                          (unlimited, unlimited))
+        for value, uid in [('0', self.serving.pw_uid), ('not-a-pid', self.serving.pw_uid),
+                           ('1234', 0)]:
+            with patch.object(provision, 'run', return_value=SimpleNamespace(stdout=value)), \
+                 patch.object(Path, 'stat', return_value=SimpleNamespace(st_uid=uid)), \
+                 patch.object(provision.resource, 'prlimit') as limit:
+                with self.assertRaises(ValueError):
+                    provision.refresh_memlock(self.serving)
+                limit.assert_not_called()
+
+    def test_memlock_dropin_only_targets_the_configured_user_manager(self):
+        with patch.object(provision, 'SYSTEM_UNITS', self.root), \
+             patch.object(provision, 'directory') as directory, \
+             patch.object(provision, 'write_at') as write, \
+             patch.object(provision, 'run') as run:
+            provision.configure_memlock(self.serving)
+            directory.assert_called_once_with(self.root / 'user@10083.service.d')
+            write.assert_called_once_with(directory.return_value.__enter__.return_value,
+                                          '99-ai-box-memlock.conf',
+                                          '[Service]\nLimitMEMLOCK=infinity\n', mode=0o644)
+            run.assert_called_once_with(['systemctl', 'daemon-reload'])
 
     def test_podman_failure_reports_stderr_without_stdout_or_terminal_controls(self):
         failure = subprocess.CalledProcessError(125, ['podman', 'info'],

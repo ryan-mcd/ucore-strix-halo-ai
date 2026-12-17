@@ -47,9 +47,9 @@ systemctl enable ai-box-api-firewall.service
 systemctl --global enable ai-box-bifrost.service
 python3 /ctx/bifrost/check.py
 # Parse the rootless router Quadlet without pulling images or running nested Podman.
-QUADLET_UNIT_DIRS=/usr/share/containers/users \
+env -u QUADLET_UNIT_DIRS \
     /usr/lib/systemd/user-generators/podman-user-generator --user --dryrun \
-    | grep -F 'ai-box-llama-swap.service'
+    | grep -Fx -- '---ai-box-llama-swap.service---'
 # Use synthetic credentials/provider in the isolated builder, then stop the fixture.
 python3 /ctx/bifrost/check_live.py
 # Provision only when the serving-account file is configured.

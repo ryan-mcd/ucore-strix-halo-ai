@@ -159,7 +159,7 @@ class SharedRouter(unittest.TestCase):
                 (self.route, dict(self.catalog, auth=[]))]:
             with self.assertRaises(ValueError):
                 swap.render(route, catalog, 'key')
-        for bad in [{'cmd': 'no-port'}, {'checkEndpoint': 'http://example.org'},
+        for bad in [{'cmd': 'no-port'}, {'network': 'external'}, {'checkEndpoint': 'http://example.org'},
                     {'proxy': 'http://example.org'}, {'ttl': True}, {'cmdStop': None}]:
             spec = dict(self.catalog['models']['alpha'], **bad)
             catalog = {'models': dict(self.catalog['models'], alpha=spec)}
@@ -252,6 +252,27 @@ class SharedRouter(unittest.TestCase):
             swap_engines.run_engine(spec, write_fd, stopped, {})
             start.assert_called_once()
 
+    def test_shared_network_leaves_engine_ports_free_and_excludes_remotes(self):
+        self.route['remotes'] = {'cuda-coding': {
+            'address': '100.101.102.103', 'port': 8080, 'models': ['coder'],
+            'requests': ['chat_completion']}}
+        for spec in self.catalog['models'].values():
+            spec['network'] = 'router'
+        self.configure()
+        swap.prepare()
+        root = swap.runtime()
+        self.assertIn('AI_BOX_SWAP_ENGINES=none', (root / 'listen.env').read_text())
+        rendered = json.loads((root / 'router/config.yaml').read_text())
+        self.assertEqual(set(rendered['models']), {'alpha', 'beta'})
+        self.assertNotIn('network', rendered['models']['alpha'])
+        self.assertNotIn('coder', (root / 'router/auth.yaml').read_text())
+
+    def test_mixed_catalog_forwards_only_authenticated_host_ports(self):
+        self.catalog['models']['alpha']['network'] = 'router'
+        self.configure()
+        swap.prepare()
+        self.assertIn('AI_BOX_SWAP_ENGINES=10002\n', (swap.runtime() / 'listen.env').read_text())
+
     def test_one_model_uses_a_single_engine_port(self):
         self.route['providers']['local-agent']['models'] = ['alpha']
         del self.catalog['models']['beta']
@@ -296,12 +317,21 @@ class SharedRouter(unittest.TestCase):
     @unittest.skipUnless(Path('/usr/lib/systemd/user-generators/podman-user-generator').exists(),
                          'Podman user generator unavailable')
     def test_podman_generates_rootless_service(self):
+        self.assertEqual(swap.QUADLET,
+                         ROOT / 'system_files/usr/share/containers/systemd/users/ai-box-llama-swap.container')
+        config = self.home / 'config'
+        units = config / 'containers/systemd'
+        units.mkdir(parents=True)
+        (units / swap.QUADLET.name).symlink_to(swap.QUADLET)
+        env = dict(os.environ, XDG_CONFIG_HOME=str(config))
+        env.pop('QUADLET_UNIT_DIRS', None)
         result = subprocess.run(['/usr/lib/systemd/user-generators/podman-user-generator',
                                  '--user', '--dryrun'], capture_output=True, text=True,
-                                env=dict(os.environ, QUADLET_UNIT_DIRS=str(swap.QUADLET.parent)))
+                                env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('ai-box-llama-swap.service', result.stdout)
-        command, = [s for s in result.stdout.splitlines() if s.startswith('ExecStart=')]
+        unit = result.stdout.split('---ai-box-llama-swap.service---', 1)[1].split('\n---', 1)[0]
+        command, = [s for s in unit.splitlines() if s.startswith('ExecStart=')]
         self.assertIn('podman run ', command)
         self.assertRegex(command, r'--entrypoint[= ]/app/llama-swap(?: |$)')
         self.assertIn(swap.image(), command)

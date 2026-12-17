@@ -1,0 +1,127 @@
+#!/usr/bin/python3 -I
+"""Run one private Gufo engine inside the llama-swap network namespace."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import time
+
+ROOT = Path.home() / '.local/share/ai-box/gufo'
+PODMAN = '/usr/bin/podman'
+
+
+def engine_name(model):
+    return f'ai-box-gufo-{model}'
+
+
+def stop(model):
+    name = engine_name(model)
+    result = subprocess.run([PODMAN, 'inspect', '--format',
+                             '{{index .Config.Labels "ai-box.workload"}}', name],
+                            capture_output=True, text=True)
+    if result.returncode:
+        return
+    if result.stdout.strip() != 'gufo':
+        raise ValueError(f'Refusing to remove an unrelated container {name}')
+    subprocess.run([PODMAN, 'rm', '--ignore', '--force', '--time=5', name],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12, check=True)
+
+
+def engine_command(model, port, profile, image, store):
+    return [PODMAN, 'run', '--detach', '--pull=never', '--name', engine_name(model),
+            '--label=ai-box.workload=gufo', '--runtime=crun',
+            '--userns=keep-id:uid=1000,gid=1000', '--group-add=keep-groups',
+            '--device=/dev/kfd', '--device=/dev/dri/renderD128',
+            '--security-opt=label=type:strix_rocm.process', '--security-opt=no-new-privileges',
+            '--cap-drop=all', '--read-only', '--tmpfs=/tmp:rw,nosuid,nodev,size=4g',
+            '--env=HOME=/tmp/gufo-home', '--ulimit=memlock=-1:-1',
+            '--memory=96g', '--memory-swap=96g', '--pids-limit=512',
+            '--http-proxy=false', '--no-healthcheck', '--log-driver=k8s-file', '--log-opt=max-size=2mb',
+            '--network=container:ai-box-llama-swap',
+            '--volume', f'{store / model}:/models:ro,Z', image,
+            'gufo', 'serve', '--host=127.0.0.1', f'--port={port}', '--log-level=warn',
+            'llm', '--model', '/models/' + profile['model'],
+            '--served-model-name', model, '--context', str(profile['context']),
+            '--sessions', str(profile['sessions']), '--speculative', profile['speculative'],
+            '--dflash-model', '/models/' + profile['drafter'],
+            '--mmproj', '/models/' + profile['projector'], '--cache-ram-bytes=4294967296']
+
+
+def launch(model, port):
+    profiles = json.loads((ROOT / 'profiles.json').read_text())
+    profile = profiles['models'][model]
+    image = profiles['runtime']
+    if not re.fullmatch(r'ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:[a-f0-9]{64}', image):
+        raise ValueError('Expected the pinned Gufo runtime')
+    runtime = Path(os.environ['XDG_RUNTIME_DIR']) / ('ai-box-gufo-' + model)
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    with (runtime / 'lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stopping = runtime / 'stopping'
+        stopping.unlink(missing_ok=True)
+        store = Path('/var/models/llm')
+        for spec in profile['files']:
+            path = store / model / spec['path']
+            if path.is_symlink() or path.stat().st_size != spec['size']:
+                raise ValueError(f'Missing verified model asset {path}')
+        stopped = False
+
+        def terminate(*_):
+            nonlocal stopped
+            stopped = True
+
+        signal.signal(signal.SIGTERM, terminate)
+        signal.signal(signal.SIGINT, terminate)
+        stop(model)
+        try:
+            subprocess.run(engine_command(model, port, profile, image, store), check=True,
+                           stdout=subprocess.DEVNULL)
+            while not stopped:
+                if stopping.exists():
+                    break
+                result = subprocess.run([PODMAN, 'inspect', '--format', '{{.State.Running}}',
+                                         engine_name(model)], capture_output=True, text=True)
+                if result.returncode or result.stdout.strip() != 'true':
+                    if stopping.exists():
+                        break
+                    raise RuntimeError('Gufo exited. Inspect the private Podman logs.')
+                time.sleep(1)
+        except Exception as error:
+            logs = Path.home() / '.local/state/ai-box/gufo'
+            logs.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with (logs / (model + '.last-failure.log')).open('w') as output:
+                output.write(str(error) + '\n')
+                result = subprocess.run([PODMAN, 'logs', '--tail=100', engine_name(model)],
+                                        capture_output=True, text=True)
+                output.write((result.stdout + result.stderr)[-32768:])
+            raise
+        finally:
+            stop(model)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--stop', action='store_true')
+    parser.add_argument('model', choices=['qwen4-35b-a3b', 'inkling-2-mini'])
+    parser.add_argument('port', type=int, nargs='?')
+    args = parser.parse_args()
+    if os.geteuid() == 0:
+        parser.error('Run as the serving account')
+    os.umask(0o077)
+    if args.stop:
+        runtime = Path(os.environ['XDG_RUNTIME_DIR']) / ('ai-box-gufo-' + args.model)
+        if runtime.is_dir():
+            (runtime / 'stopping').touch(mode=0o600)
+        stop(args.model)
+    elif args.port is None or not 10001 <= args.port <= 65535:
+        parser.error('A valid engine port is required')
+    else:
+        launch(args.model, args.port)
+
+
+if __name__ == '__main__':
+    main()

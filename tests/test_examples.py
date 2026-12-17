@@ -67,3 +67,15 @@ class OperatorExamples(unittest.TestCase):
         catalog = json.loads((EXAMPLES / 'ai-box/llama-swap/config.json').read_text())
         config, _, _ = llama_swap.render(route, catalog, '')
         self.assertEqual(json.loads((generated / 'llama-swap-config.yaml').read_text()), config)
+
+    def test_pi_profiles_use_local_model_grants_and_a_client_key_reference(self):
+        providers = self.route('routes/remote-coding.json')
+        self.assertEqual(providers['cuda-coding']['network_config']['base_url'],
+                         'http://100.101.102.103:8080')
+        pi = json.loads((EXAMPLES / 'pi/models.json').read_text())['providers']
+        self.assertEqual(set(pi), {'ai-box-lan', 'ai-box-tail'})
+        for profile in pi.values():
+            self.assertTrue(profile['baseUrl'].endswith(':8081/v1'))
+            self.assertEqual(profile['apiKey'], '$AI_BOX_BIFROST_KEY')
+            self.assertEqual({m['id'] for m in profile['models']}, {
+                'local-agent/' + name for name in providers['local-agent']['keys'][0]['models']})

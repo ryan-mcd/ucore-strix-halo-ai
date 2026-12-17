@@ -1,10 +1,12 @@
 """Image-owned Bifrost configuration and unprivileged launch. Python stdlib only."""
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import tempfile
@@ -27,6 +29,8 @@ REQUESTS = set(DEFAULT_REQUESTS) | {'responses', 'responses_stream', 'embedding'
                                     'transcription_stream', 'image_generation', 'image_edit'}
 # Literal public IDs only. In particular, exclude wildcard and regex: grants.
 MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
+REMOTE_NETWORKS = tuple(map(ipaddress.IPv4Network, (
+    '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10')))
 
 
 def directory():
@@ -51,12 +55,13 @@ def backend_route():
         # An existing serving account can keep its previously configured route.
         return {'port': json.loads((root / 'config.json').read_text())['port']}
     route = json.loads(config, object_pairs_hook=unique_fields)
-    if (not isinstance(route, dict) or route.keys() - {'port', 'providers', 'speech'} or
+    if (not isinstance(route, dict) or route.keys() - {'port', 'providers', 'speech', 'remotes'} or
             type(route.get('speech', False)) is not bool or
-            ('port' not in route and route != {'speech': True}) or
+            ('port' not in route and ('providers' in route or not (route.get('speech') or route.get('remotes')))) or
+            ('remotes' in route and (not isinstance(route['remotes'], dict) or not route['remotes'])) or
             ('port' in route and type(route['port']) is not int) or
             ('providers' in route and not isinstance(route['providers'], dict))):
-        raise ValueError('Expected a port with optional providers, or a speech-only route')
+        raise ValueError('Expected a local port, remote providers or speech')
     return route
 
 
@@ -64,7 +69,27 @@ def backend_port():
     return backend_route()['port']
 
 
-def provider_config(port, providers, credential='env.AI_BOX_BACKEND_KEY'):
+def remote_env(name):
+    return 'AI_BOX_REMOTE_' + name.upper().replace('-', '_') + '_KEY'
+
+
+def remote_key(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        raise ValueError(f'Expected a private remote credential: {path.name}') from error
+    with os.fdopen(fd) as stream:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077):
+            raise ValueError(f'Expected a private remote credential: {path.name}')
+        value = stream.read(258).removesuffix('\n')
+    if not re.fullmatch(r'[!-~]{32,256}', value):
+        raise ValueError(f'Invalid remote credential: {path.name}')
+    return value
+
+
+def provider_config(port, providers, credential='env.AI_BOX_BACKEND_KEY', *, remote=False):
     legacy = providers is None
     if legacy:
         providers = {'local': {'models': ['*'], 'requests': DEFAULT_REQUESTS}}
@@ -72,9 +97,23 @@ def provider_config(port, providers, credential='env.AI_BOX_BACKEND_KEY'):
         raise ValueError('Define at least one local provider')
     routes, grants = {}, []
     for name, policy in providers.items():
-        if (not re.fullmatch(r'local(?:-[a-z0-9]+)*', name) or len(name) > 64
-                or not isinstance(policy, dict) or policy.keys() != {'models', 'requests'}):
-            raise ValueError('Expected local or local-<name> with models and requests')
+        fields = {'models', 'requests'}
+        pattern = r'local(?:-[a-z0-9]+)*'
+        host = '127.0.0.1'
+        if remote:
+            fields.update(('address', 'port'))
+            pattern = r'(?!local(?:-|$))[a-z][a-z0-9]*(?:-[a-z0-9]+)+'
+        if (not isinstance(name, str) or not re.fullmatch(pattern, name) or len(name) > 64
+                or not isinstance(policy, dict) or policy.keys() != fields):
+            raise ValueError('Invalid provider name or policy fields')
+        if remote:
+            port = policy['port']
+            if type(port) is not int or not 1024 <= port <= 65535 or not isinstance(policy['address'], str):
+                raise ValueError('Expected a private IPv4 address and port 1024–65535')
+            host = ipaddress.IPv4Address(policy['address'])
+            if not any(host in network for network in REMOTE_NETWORKS):
+                raise ValueError('Remote inference requires a LAN or Tailscale IPv4 address')
+            credential = 'env.' + remote_env(name)
         models, requests = policy['models'], policy['requests']
         if not legacy:
             if (not isinstance(models, list) or not models or
@@ -89,7 +128,7 @@ def provider_config(port, providers, credential='env.AI_BOX_BACKEND_KEY'):
         routes[name] = {
             'keys': [{'id': key_id, 'name': 'local-llama' if name == 'local' else name,
                       'value': credential, 'models': models, 'weight': 1}],
-            'network_config': {'base_url': f'http://127.0.0.1:{port}',
+            'network_config': {'base_url': f'http://{host}:{port}',
                                'default_request_timeout_in_seconds': 600},
             'custom_provider_config': {
                 'base_provider_type': 'openai',
@@ -101,15 +140,21 @@ def provider_config(port, providers, credential='env.AI_BOX_BACKEND_KEY'):
     return routes, grants
 
 
-def configuration(port=None, providers=None, speech=False):
+def configuration(port=None, providers=None, speech=False, remotes=None):
     if type(speech) is not bool:
         raise ValueError('speech must be a boolean')
-    if speech and port is None and providers is None:
+    if (speech or remotes) and port is None and providers is None:
         routes, grants = {}, []
     elif type(port) is not int or not 1024 <= port <= 65535 or port == PORT:
         raise ValueError('Bifrost requires a valid loopback backend port other than 8081')
     else:
         routes, grants = provider_config(port, providers)
+    if remotes is not None:
+        if not isinstance(remotes, dict) or not remotes:
+            raise ValueError('Expected at least one remote provider')
+        remote_routes, remote_grants = provider_config(None, remotes, remote=True)
+        routes.update(remote_routes)
+        grants.extend(remote_grants)
     clients = [{
         'id': 'ai-box-client', 'name': 'private-clients',
         'value': 'env.AI_BOX_BIFROST_KEY', 'is_active': True,
@@ -174,8 +219,8 @@ def private_write(path, value):
         Path(name).unlink(missing_ok=True)
 
 
-def install(port=None, providers=None, speech=False):
-    config = configuration(port, providers, speech)
+def install(port=None, providers=None, speech=False, remotes=None):
+    config = configuration(port, providers, speech, remotes)
     root = directory()
     if root.is_symlink() or root.parent.is_symlink():
         raise ValueError('Bifrost private directories must not be symlinks')
@@ -230,7 +275,10 @@ def serve():
         if path.is_symlink() or not path.is_file():
             raise ValueError('Bifrost credential is absent or a symlink')
         env[name] = path.read_text().strip()
+    for name in route.get('remotes', {}):
+        env[remote_env(name)] = remote_key(root / f'remote-{name}-key')
     credentials = [env[name] for name in files]
+    credentials.extend(env[remote_env(name)] for name in route.get('remotes', {}))
     if not all(credentials) or len(set(credentials)) != len(credentials):
         raise ValueError('Bifrost credentials must be nonempty and distinct')
     os.umask(0o077)
