@@ -1,9 +1,10 @@
 # Gufo models through llama-swap
 
-This operator-managed workload runs Gufo behind the image's llama-swap Quadlet and Bifrost gateway. Each shipped profile requests 65,536 tokens per session, three simultaneous sessions, DFlash2 speculative decoding and vision.
+This operator-managed workload runs Gufo behind the image's llama-swap Quadlet and Bifrost gateway. All four profiles use DFlash2 speculative decoding and vision. Flash Next explicitly requests its native 262,144-token context. The other profiles request 65,536 tokens per session.
 
 | Bifrost model | Unsloth quantization | Model profile |
 | --- | --- | --- |
+| `local-agent/qwen3.8-flash-next` | UD-Q4_K_XL | [Qwen3.8 Flash Next](profiles/qwen3.8-flash-next.json) |
 | `local-agent/qwen3.8-27b` | UD-Q8_K_XL | [Qwen3.8 27B](profiles/qwen3.8-27b.json) |
 | `local-agent/qwen4-35b-a3b` | UD-Q4_K_XL | [Qwen4 35B-A3B](profiles/qwen4-35b-a3b.json) |
 | `local-agent/inkling-2-mini` | UD-Q4_K_XL | [Inkling 2 Mini](profiles/inkling-2-mini.json) |
@@ -38,6 +39,22 @@ The downloader resumes private partials, uses bounded concurrent byte ranges for
 
 Existing explicit providers, speech routing and unrelated catalog entries are preserved. The installer grants selected profiles on `local-agent`, updates the matching llama-swap entries and keeps installed profiles outside the selection. Reinstall all models together to change the shared runtime digest. A legacy port-only installation also retains the `local/` prefix for these models. Private route and catalog backups are saved under `~/.config/ai-box/backups/`. Existing credentials are reused.
 
+## Qwen3.8 Flash Next
+
+The [Gufo 0.42.0 model guide](https://gufo.blog/docs/0.42.0/models/qwen3.8-flash-next) specifies Unsloth `UD-Q4_K_XL`. The downloader keeps all four shards together. Gufo receives the first shard, incoai’s `Q4_K_M` DFlash2 drafter and the BF16 projector. The six files total 112.60 GB. Allow 225.3 GB for downloads and temporary assembly. The optional MTP file is unnecessary.
+
+Run the following as the serving account after preparing the runtime above.
+
+```sh
+python3 -I download.py --model qwen3.8-flash-next
+python3 -I install.py --model qwen3.8-flash-next --activate
+python3 -I verify.py --model qwen3.8-flash-next --output "$HOME/.local/share/ai-box/gufo/flash-next-check.json"
+```
+
+The [Gufo CLI](https://gufo.blog/docs/0.42.0/cli) defaults to native context. This profile sets `--context 262144` explicitly and leaves YaRN off. It keeps the two sessions from Gufo’s example, which uses a shorter 32,768-token context.
+
+On the 116 GiB GTT appliance, seven short generations overlapped. Eight sessions failed to load. Three 262,080-token requests finished without shared-state waits, while four required waiting. A fifth request timed out through Bifrost. See [Flash Next capacity and generation measurements](../../../ucore-strix-halo-ai-docs/knowledge/operations/gufo.md#flash-next-capacity-and-generation) for per-session speeds and long-prompt behavior.
+
 ## Add a profile
 
 Add `profiles/MODEL_ID.json` to the workload directory. The filename supplies the public ID. Use an ASCII letter or digit first, then letters, digits, underscores, dots or hyphens, up to 128 characters. Copy a nearby profile and replace its settings and asset pins. Follow the [Gufo model guide](https://gufo.blog/docs/0.42.0/models/qwen3.8-27b) for supported quantizations and draft combinations.
@@ -57,13 +74,23 @@ llama-swap's companion starts the foreground launcher when a model is requested.
 
 The engine receives only KFD, the render node and its read-only model directory. It runs with dropped capabilities, no new privileges, a read-only root filesystem and the `strix_rocm.process` SELinux type. Gufo shares only the network with the router. Any process joining that namespace can reach Gufo without authentication. Limit membership to trusted workloads. The launcher mounts no credentials. Treat forwarded HTTP headers, including the inference bearer token, as visible to the engine. Bounded private Podman logs remain available for startup diagnostics.
 
-The shipped profiles use a 4 GiB prompt cache, three sessions and the default 116 GiB container memory limit, with no additional container swap. Podman applies this limit when the engine starts. An explicit `memory_gib` overrides it. The limit does not reserve RAM or change the GPU's mapping budget.
+Flash Next uses Gufo’s automatic prompt cache (`cache_ram_bytes: 0`) and two sessions. The other profiles use a 4 GiB cache and three sessions. All use the default 116 GiB container memory limit with no additional container swap. Podman applies this limit when the engine starts. An explicit `memory_gib` overrides it. The limit does not reserve RAM or change the GPU's mapping budget.
 
 With [116 GiB GTT](../../README.md#gpu-memory-on-the-128-gib-appliance), direct Gufo tests completed 40 near-full 64K requests for Qwen4, 19 for Inkling and 9 for Qwen3.8 27B without intervention or shared-state waits. The larger tests raised the HTTP connection limit in disposable containers. Qwen3.8 completed 10 and 11 only with help releasing the model files' cached pages after stalls. The earlier 62.54 GiB GTT results were 15, 8 and 4 respectively.
 
 A busy slot can be waiting. Check `gufo_shared_state_waits_total` alongside `/slots`, host `MemAvailable` and AMDGPU `mem_info_gtt_used`. The current routing stack also has a 10-request llama-swap limit per model and a 600-second Bifrost backend timeout. See [measured session limits](../../../ucore-strix-halo-ai-docs/knowledge/operations/gufo.md#session-limits-at-64k) before changing the profile.
 
 Clients use the Bifrost client key and `http://BOX:8081/v1`. Responses requests use `store: false` with client-managed history. Inkling can still return a short reasoning segment when the lowest effort is requested.
+
+## Benchmark simultaneous generation
+
+Run as the serving account with the router and gateway active. This sends a warm-up followed by synchronized streaming requests through Bifrost. It uses synthetic prompts, greedy sampling and thinking disabled for the benchmark only. The session count in the installed profile stays unchanged.
+
+```sh
+python3 -I benchmark_sessions.py --model qwen3.8-flash-next --requests 2 --tokens 512
+```
+
+`ttft_s` measures time to the first output chunk. Per-stream `decode_tps` divides completion tokens after the first by the elapsed time between first and last output. Aggregate `decode_tps` uses the sum of those token counts over the entire output interval. `end_to_end_tps` includes prefill and queuing. Compare `peak_overlapping_streams` with the number requested to identify queuing. Speculation can deliver several tokens per chunk, so these client measurements are approximate.
 
 ## Verify and operate
 

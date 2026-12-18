@@ -1,6 +1,6 @@
 # Serving account configuration
 
-For the packaged Qwen4, Qwen3.8 27B and Inkling profiles, follow the [Gufo workload](../workloads/gufo/README.md). Its installer supplies the foreground launcher and verified model assets, then merges the serving account's routes and catalog.
+For the packaged Qwen4, Qwen3.8 27B, Qwen3.8 Flash Next and Inkling profiles, follow the [Gufo workload](../workloads/gufo/README.md). Its installer supplies the foreground launcher and verified model assets, then merges the serving account's routes and catalog.
 
 The [ai-box directory](ai-box/) mirrors `~/.config/ai-box/` for the unprivileged serving account. On uCore, `~` may resolve to `/var/home/<account>`. Choose one route for `bifrost-backend.json`.
 
@@ -17,13 +17,14 @@ The [ai-box directory](ai-box/) mirrors `~/.config/ai-box/` for the unprivileged
 | --- | --- | --- |
 | `local-agent/qwen4-35b-a3b` | Chat Completions and Responses, including streaming | llama-swap on 8080 |
 | `local-agent/qwen3.8-27b` | Same | llama-swap on 8080 |
+| `local-agent/qwen3.8-flash-next` | Same | llama-swap on 8080 |
 | `local-agent/inkling-2-mini` | Same | llama-swap on 8080 |
-| `local-chat/qwen4-35b-a3b`, `local-chat/qwen3.8-27b`, `local-chat/inkling-2-mini` | Chat Completions, including streaming | Same catalog and processes on 8080 |
+| `local-chat/qwen4-35b-a3b`, `local-chat/qwen3.8-27b`, `local-chat/qwen3.8-flash-next`, `local-chat/inkling-2-mini` | Chat Completions, including streaming | Same catalog and processes on 8080 |
 | `local-stt/cohere-transcribe-2-nano` | Transcription | Authenticated speech API on 9070, independent of llama-swap |
 
 Bifrost removes the provider prefix before dispatch. Switching from `local-chat/qwen4-35b-a3b` to `local-agent/qwen4-35b-a3b` keeps the same model. Switching to Inkling requests a different engine process. The second provider illustrates an optional reduced set of native operations. Bifrost can translate a Responses request to Chat Completions. Remove `local-chat` if every client uses `local-agent`.
 
-The IDs match the packaged [Gufo profiles](../workloads/gufo/profiles/). The Qwen3.8 27B profile selects the Unsloth UD-Q8_K_XL file. Flash-Next is a different model. MiniMax H3 needs a video job API outside the supported routes. The examples leave it out.
+The IDs match the packaged [Gufo profiles](../workloads/gufo/profiles/). The Qwen3.8 27B profile selects the Unsloth UD-Q8_K_XL file. Flash Next uses the four Unsloth UD-Q4_K_XL shards. MiniMax H3 needs a video job API outside the supported routes. The examples leave it out.
 
 ## Configure switching
 
@@ -90,11 +91,11 @@ pi --provider ai-box-tail --model local-agent/qwen3.8-27b
 pi --provider ai-box-lan --model local-agent/inkling-2-mini
 ```
 
-The [Pi model configuration](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/models.md) targets OpenAI Chat Completions. Both providers offer all three models, image input, a 65,536-token context and a 16,384-token client output limit. Direct LAN HTTP carries the bearer token and prompts in cleartext. Prefer Tailscale for private transport.
+The [Pi model configuration](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/models.md) targets OpenAI Chat Completions. Both providers offer all four models, image input and a 16,384-token client output limit. Flash Next has a 262,144-token context. The other profiles have 65,536 tokens each. Direct LAN HTTP carries the bearer token and prompts in cleartext. Prefer Tailscale for private transport.
 
 ## Add a remote inference machine
 
-The [coding example](routes/remote-coding.json) includes all three local models and a sample `cuda-coding` provider. Merge only the `remotes` object into an existing `~/.config/ai-box/bifrost-backend.json` to preserve the current local and speech routes. A remote-only gateway can omit `port` and `providers`. Remote models never enter the local llama-swap catalog.
+The [coding example](routes/remote-coding.json) includes all four local models and a sample `cuda-coding` provider. Merge only the `remotes` object into an existing `~/.config/ai-box/bifrost-backend.json` to preserve the current local and speech routes. A remote-only gateway can omit `port` and `providers`. Remote models never enter the local llama-swap catalog.
 
 1. Configure an authenticated OpenAI-compatible endpoint on the second machine, for example its own llama-swap. Limit access to the gateway over Tailscale. Use a distinct inference-only key scoped to its models.
 2. Replace the example address, port and model IDs. Each remote uses HTTP at a literal RFC 1918 or Tailscale-range IPv4 address and port 1024–65535. Use a name such as `cuda-coding` with lowercase hyphen-separated segments. The `local` prefix is reserved. Select only operations that the backend supports.

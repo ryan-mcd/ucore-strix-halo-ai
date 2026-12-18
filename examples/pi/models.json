@@ -55,6 +55,20 @@
           ],
           "contextWindow": 65536,
           "maxTokens": 16384
+        },
+        {
+          "id": "local-agent/qwen3.8-flash-next",
+          "name": "Qwen3.8 Flash Next Q4",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 262144,
+          "maxTokens": 16384
         }
       ]
     },
@@ -111,6 +125,20 @@
             "image"
           ],
           "contextWindow": 65536,
+          "maxTokens": 16384
+        },
+        {
+          "id": "local-agent/qwen3.8-flash-next",
+          "name": "Qwen3.8 Flash Next Q4",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 262144,
           "maxTokens": 16384
         }
       ]

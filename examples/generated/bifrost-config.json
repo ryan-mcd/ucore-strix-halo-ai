@@ -21,6 +21,7 @@
           "models": [
             "qwen4-35b-a3b",
             "qwen3.8-27b",
+            "qwen3.8-flash-next",
             "inkling-2-mini"
           ],
           "weight": 1
@@ -50,6 +51,7 @@
           "models": [
             "qwen4-35b-a3b",
             "qwen3.8-27b",
+            "qwen3.8-flash-next",
             "inkling-2-mini"
           ],
           "weight": 1
@@ -132,6 +134,7 @@
             "allowed_models": [
               "qwen4-35b-a3b",
               "qwen3.8-27b",
+              "qwen3.8-flash-next",
               "inkling-2-mini"
             ],
             "key_ids": [
@@ -144,6 +147,7 @@
             "allowed_models": [
               "qwen4-35b-a3b",
               "qwen3.8-27b",
+              "qwen3.8-flash-next",
               "inkling-2-mini"
             ],
             "key_ids": [

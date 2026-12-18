@@ -29,6 +29,31 @@ profiles_module = module('profile_loader', SOURCE / 'gufo_profiles.py')
 installer = module('gufo_install', SOURCE / 'install.py')
 launcher = module('gufo_launcher', SOURCE / 'serve-gufo')
 downloader = module('gufo_download', SOURCE / 'download.py')
+benchmark = module('gufo_benchmark', SOURCE / 'benchmark_sessions.py')
+
+
+class GenerationBenchmark(unittest.TestCase):
+    def test_counts_tokens_instead_of_events_and_excludes_role_only_chunk(self):
+        stream = [
+            b'data: {"choices":[{"delta":{"role":"assistant"}}]}',
+            b'data: {"choices":[{"delta":{"content":"one two"}}]}',
+            b'data: {"choices":[{"delta":{"content":" three four five"}}]}',
+            b'data: {"usage":{"completion_tokens":5,"prompt_tokens":12}}',
+            b'data: [DONE]',
+        ]
+        with patch.object(benchmark.time, 'monotonic', side_effect=[2, 4, 5]):
+            row = benchmark.measure(stream, 1)
+        self.assertEqual((row['tokens'], row['ttft_s'], row['decode_tps']), (5, 1, 2))
+        with self.assertRaises(ValueError):
+            benchmark.measure(stream[:3], 1)
+
+    def test_overlap_and_wall_clock_throughput_include_staggered_requests(self):
+        rows = [dict(start=0, first=i, last=i+2, end=i+2, tokens=5,
+                     prompt_tokens=12, ttft_s=i, decode_tps=2) for i in (1, 2, 4)]
+        stats = benchmark.summarize(rows)
+        self.assertEqual(stats['peak_overlapping_streams'], 2)
+        self.assertEqual(stats['decode_tps'], 2.4)
+        self.assertEqual(stats['end_to_end_tps'], 2.5)
 
 
 class GufoWorkload(unittest.TestCase):
@@ -122,6 +147,29 @@ class GufoWorkload(unittest.TestCase):
                 self.assertIn('--memory-swap=24g', command)
                 self.assertIn('--cache-ram-bytes=1048576', command)
                 self.assertEqual(command[command.index('--speculative') + 1], 'off')
+
+    def test_flash_next_uses_gufo_q4_shards_and_native_context(self):
+        name = 'qwen3.8-flash-next'
+        profiles = profiles_module.load(SOURCE, [name])
+        spec = profiles['models'][name]
+        files = {item['path']: item for item in spec['files']}
+        shards = [f'UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-{i:05d}-of-00004.gguf'
+                  for i in range(1, 5)]
+        self.assertEqual(spec['model'], shards[0])
+        self.assertEqual((spec['sessions'], spec['cache_ram_bytes']), (2, 0))
+        self.assertEqual(spec['drafter'], 'Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf')
+        self.assertEqual(spec['projector'], 'mmproj-BF16.gguf')
+        self.assertEqual(set(files), {*shards, spec['projector'], spec['drafter']})
+        for path in [*shards, spec['projector']]:
+            self.assertEqual(files[path]['repo'], 'unsloth/Qwen3.8-Flash-Next-GGUF')
+        self.assertEqual(files[spec['drafter']]['repo'], 'incoai/Qwen3.8-Flash-Next-DFlash2-GGUF')
+        self.assertEqual(sum(item['size'] for item in files.values()), 112604322426)
+        command = launcher.engine_command(name, 10001, spec, profiles['runtime'], Path('/var/models/llm'))
+        for flag, value in [('--model', '/models/' + shards[0]), ('--context', '262144'),
+                            ('--speculative', 'dflash2'), ('--mmproj', '/models/' + spec['projector']),
+                            ('--dflash-model', '/models/' + spec['drafter'])]:
+            self.assertEqual(command[command.index(flag) + 1], value)
+        self.assertNotIn('--enable-yarn', command)
 
     def test_requested_q8_assets_and_profile_selection(self):
         name = 'qwen3.8-27b'

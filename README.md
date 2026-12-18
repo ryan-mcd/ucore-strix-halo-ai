@@ -36,7 +36,7 @@ Create a dedicated unprivileged account, then run `sudo ai-box-provision --servi
 
 ## Configuration examples
 
-The [Gufo workload](workloads/gufo/README.md) installs 4-bit Qwen4 and Inkling and [8-bit Qwen3.8 27B](workloads/gufo/profiles/qwen3.8-27b.json) with 64K contexts, three sessions and DFlash2, running privately inside the authenticated llama-swap network namespace. [Add another supported Gufo model](workloads/gufo/README.md#add-a-profile) with one JSON file.
+The [Gufo workload](workloads/gufo/README.md) installs 4-bit Qwen4 and Inkling and [8-bit Qwen3.8 27B](workloads/gufo/profiles/qwen3.8-27b.json) with 64K contexts, three sessions and DFlash2, running privately inside the authenticated llama-swap network namespace. [Qwen3.8 Flash Next](workloads/gufo/profiles/qwen3.8-flash-next.json) uses the four Unsloth UD-Q4_K_XL shards, DFlash2 and an explicit native 262,144-token context. [Add another supported Gufo model](workloads/gufo/README.md#add-a-profile) with one JSON file.
 
 [Choose a route and try sample requests](examples/README.md). The [combined Bifrost route](examples/ai-box/bifrost-backend.json) and [llama-swap catalog](examples/ai-box/llama-swap/config.json) mirror the serving account's `~/.config/ai-box/` directory. Separate [language-only](examples/routes/swap-only.json), [speech-only](examples/routes/speech-only.json) and [single-engine](examples/routes/single-backend.json) files cover smaller setups.
 
@@ -57,7 +57,7 @@ The image supplies a [rootless Podman Quadlet](system_files/usr/share/containers
 1. As administrator, after configuring the serving account, run `sudo ai-box-provision --model-storage` to create **`/var/models`** owned by that account with mode 0700. The helper leaves existing directories and files untouched and rejects symlinks, other owners and other modes. For a dedicated disk, mount it first and prepare its root with that owner and mode.
 2. As the serving account, run `ai-box-llama-swap init` to verify storage and prepare the private config directory and backend key. It leaves the catalog absent on a fresh account. `ai-box doctor` reports model storage and KFD access. Operators place verified weights under `/var/models`.
 
-Keep both JSON files private (mode 0600). Back up any existing route first. Use the [language-only route](examples/routes/swap-only.json) for `~/.config/ai-box/bifrost-backend.json` and edit the [catalog](examples/ai-box/llama-swap/config.json) for `~/.config/ai-box/llama-swap/config.json`. The examples illustrate three proposed model IDs and two providers that share a single authenticated llama-swap port.
+Keep both JSON files private (mode 0600). Back up any existing route first. Use the [language-only route](examples/routes/swap-only.json) for `~/.config/ai-box/bifrost-backend.json` and edit the [catalog](examples/ai-box/llama-swap/config.json) for `~/.config/ai-box/llama-swap/config.json`. The examples illustrate four model IDs and two providers that share a single authenticated llama-swap port.
 
 Clients select `local-agent/qwen4-35b-a3b` on port 8081 and llama-swap receives `qwen4-35b-a3b`. The `local-chat` provider can reuse that same process. Different launch settings require distinct IDs. Bifrost can translate Responses into Chat Completions on a chat-only provider. These settings select upstream operations and cannot enforce strict client URL restrictions.
 

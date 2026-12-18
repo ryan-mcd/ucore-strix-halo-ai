@@ -36,8 +36,9 @@ class OperatorExamples(unittest.TestCase):
         bifrost.private_write(self.config / file, (EXAMPLES / 'ai-box' / file).read_text())
         combined = self.route('ai-box/bifrost-backend.json')
         port, config, _, launchers = llama_swap.inputs()
-        self.assertEqual(set(config['models']), {'qwen4-35b-a3b', 'qwen3.8-27b', 'inkling-2-mini'})
-        self.assertEqual(len(launchers), 3)
+        self.assertEqual(set(config['models']), {'qwen4-35b-a3b', 'qwen3.8-27b',
+                                                 'qwen3.8-flash-next', 'inkling-2-mini'})
+        self.assertEqual(len(launchers), 4)
         self.assertIn('local-stt', combined)
         self.assertNotIn(bifrost.SPEECH_MODEL, config['models'])
         for file, method in [('chat', 'chat_completion'), ('responses', 'responses')]:
@@ -79,3 +80,7 @@ class OperatorExamples(unittest.TestCase):
             self.assertEqual(profile['apiKey'], '$AI_BOX_BIFROST_KEY')
             self.assertEqual({m['id'] for m in profile['models']}, {
                 'local-agent/' + name for name in providers['local-agent']['keys'][0]['models']})
+            for entry in profile['models']:
+                name = entry['id'].split('/')[1]
+                source = ROOT / 'workloads/gufo/profiles' / (name + '.json')
+                self.assertEqual(entry['contextWindow'], json.loads(source.read_text())['context'])
