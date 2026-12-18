@@ -1,8 +1,14 @@
 # Gufo models through llama-swap
 
-This operator-managed workload supplies Qwen4 35B-A3B and Inkling 2 Mini through the image's llama-swap Quadlet and Bifrost gateway. Both profiles use Unsloth UD-Q4_K_XL weights, 65,536 tokens per session, three sessions and DFlash2 speculative decoding. The profiles include their vision projectors.
+This operator-managed workload runs Gufo behind the image's llama-swap Quadlet and Bifrost gateway. Each shipped profile requests 65,536 tokens per session, three simultaneous sessions, DFlash2 speculative decoding and vision.
 
-The [manifest](profiles.json) pins Gufo 0.42.0 by OCI digest and every model asset by Hugging Face revision, size and SHA-256. The [launcher](serve-gufo) joins the authenticated llama-swap container's network namespace. Gufo ignores API keys, so it listens only on private loopback at its assigned port. The router alone publishes its listener on host loopback. Bifrost remains the client endpoint on port 8081.
+| Bifrost model | Unsloth quantization | Model profile |
+| --- | --- | --- |
+| `local-agent/qwen3.8-27b` | UD-Q8_K_XL | [Qwen3.8 27B](profiles/qwen3.8-27b.json) |
+| `local-agent/qwen4-35b-a3b` | UD-Q4_K_XL | [Qwen4 35B-A3B](profiles/qwen4-35b-a3b.json) |
+| `local-agent/inkling-2-mini` | UD-Q4_K_XL | [Inkling 2 Mini](profiles/inkling-2-mini.json) |
+
+The [engine definition](engine.json) pins Gufo 0.42.0 by OCI digest. Each profile pins model assets by Hugging Face revision, size and SHA-256. The [launcher](serve-gufo) joins the authenticated llama-swap container's network namespace. Gufo ignores API keys, so it listens only on private loopback at its assigned port. The router alone publishes its listener on host loopback. Bifrost remains the client endpoint on port 8081.
 
 ## Prepare the account
 
@@ -21,24 +27,41 @@ Use a host helper that supports the catalog field `"network": "router"`. Older r
 
 ```sh
 umask 077
-python3 -I download.py
+python3 -I download.py --model qwen3.8-27b
 podman pull ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:da68a18fa6e9253d8ca1f1543c1a64fbcb3163004b234aff6e08d902399368cc
-python3 -I install.py --activate
+python3 -I install.py --model qwen3.8-27b --activate
 ```
+
+Use the same selection for both commands. Repeat `--model` for a subset or omit it from both commands to install all profiles. Activation briefly stops the router and restarts the gateway to apply route changes. The Qwen3.8 27B assets total 33.53 GB. Allow roughly 66 GB of free space for the ranged download and assembly.
 
 The downloader resumes private partials, uses bounded concurrent byte ranges for large shards, and checks the assembled bytes before renaming them into model inputs. The installer verifies the assets again, installs the launcher in `~/.local/bin/serve-gufo` and saves the profiles under `~/.local/share/ai-box/gufo/`. Models live under `/var/models/llm/MODEL_ID/`. To use an existing download staging directory, pass `--assets /path/to/staging` to the installer. Verified files move on the same filesystem.
 
-Existing explicit providers, speech routing and unrelated catalog entries are preserved. The installer adds `local-agent/qwen4-35b-a3b` and `local-agent/inkling-2-mini`. A legacy port-only installation also retains the `local/` prefix for these models. Private route and catalog backups are saved under `~/.config/ai-box/backups/`. Existing credentials are reused.
+Existing explicit providers, speech routing and unrelated catalog entries are preserved. The installer grants selected profiles on `local-agent`, updates the matching llama-swap entries and keeps installed profiles outside the selection. Reinstall all models together to change the shared runtime digest. A legacy port-only installation also retains the `local/` prefix for these models. Private route and catalog backups are saved under `~/.config/ai-box/backups/`. Existing credentials are reused.
+
+## Add a profile
+
+Add `profiles/MODEL_ID.json` to the workload directory. The filename supplies the public ID. Use an ASCII letter or digit first, then letters, digits, underscores, dots or hyphens, up to 128 characters. Copy a nearby profile and replace its settings and asset pins. Follow the [Gufo model guide](https://gufo.blog/docs/0.42.0/models/qwen3.8-27b) for supported quantizations and draft combinations.
+
+- `model` names a pinned GGUF path relative to this model's directory. Use the first shard for split weights. List **every** shard, drafter and projector under `files` with `path`, `repo`, full commit `revision`, byte `size` and `sha256`. Use plain relative paths without traversal or symlinks.
+- Set `context` in tokens per session and `sessions` to the number Gufo should allocate. Optional `ttl` defaults to 900 seconds, `memory_gib` to 116 and `cache_ram_bytes` to 4294967296. Check GPU memory separately.
+- For text-only operation omit `projector`. Speculation defaults to `off`. For `dflash2` or `dspark` set `speculative` and a matching `drafter`. For `mtp` supply a drafter unless the target includes its own MTP block. Only use modes supported by that model.
+- Run the download and install commands above with the new ID, then run `python3 -I verify.py --model MODEL_ID --output "$HOME/verification.json"`. The live verifier exercises the packaged chat, Responses, structured output and tool capabilities. Adjust client-side model lists such as Pi separately if needed.
+
+The installer builds a private `~/.local/share/ai-box/gufo/profiles.json` snapshot for the launcher and verifier. Keep the source profiles for future updates. A profile contains data only. The launcher owns container privileges, GPU access, network settings and the Gufo command. Adding a compatible model requires no Python or OS image change.
 
 ## Runtime behavior
 
 Activation stops and moves an existing `ai-box-llama.container` into the private backup directory. This retires the earlier managed inference service so it cannot restart at boot and compete for the GPU. Its model files and credentials remain available for rollback.
 
-llama-swap's companion starts the foreground launcher when a model is requested. Only one model occupies the GPU at a time. Each loaded model admits three concurrent sessions, each with a 64K context. Changing models stops the engine before the next model starts. An idle model unloads after 900 seconds. The gateway remains available during loading and swaps.
+llama-swap's companion starts the foreground launcher when a model is requested. Only one model occupies the GPU at a time. Session count and context come from the active profile. Changing models stops the engine before the next model starts. An idle model unloads after its configured TTL. The gateway remains available during loading and swaps.
 
 The engine receives only KFD, the render node and its read-only model directory. It runs with dropped capabilities, no new privileges, a read-only root filesystem and the `strix_rocm.process` SELinux type. Gufo shares only the network with the router. Any process joining that namespace can reach Gufo without authentication. Limit membership to trusted workloads. The launcher mounts no credentials. Treat forwarded HTTP headers, including the inference bearer token, as visible to the engine. Bounded private Podman logs remain available for startup diagnostics.
 
-Gufo has a 4 GiB prompt cache budget, three sessions, a 96 GiB container memory limit and no additional container swap. GPU allocations are not completely accounted by container memory limits. Measure concurrent sessions and long contexts on the target. The current host GTT limit can constrain GPU allocations independently of available system RAM.
+The shipped profiles use a 4 GiB prompt cache, three sessions and the default 116 GiB container memory limit, with no additional container swap. Podman applies this limit when the engine starts. An explicit `memory_gib` overrides it. The limit does not reserve RAM or change the GPU's mapping budget.
+
+With [116 GiB GTT](../../README.md#gpu-memory-on-the-128-gib-appliance), direct Gufo tests completed 40 near-full 64K requests for Qwen4, 19 for Inkling and 9 for Qwen3.8 27B without intervention or shared-state waits. The larger tests raised the HTTP connection limit in disposable containers. Qwen3.8 completed 10 and 11 only with help releasing the model files' cached pages after stalls. The earlier 62.54 GiB GTT results were 15, 8 and 4 respectively.
+
+A busy slot can be waiting. Check `gufo_shared_state_waits_total` alongside `/slots`, host `MemAvailable` and AMDGPU `mem_info_gtt_used`. The current routing stack also has a 10-request llama-swap limit per model and a 600-second Bifrost backend timeout. See [measured session limits](../../../ucore-strix-halo-ai-docs/knowledge/operations/gufo.md#session-limits-at-64k) before changing the profile.
 
 Clients use the Bifrost client key and `http://BOX:8081/v1`. Responses requests use `store: false` with client-managed history. Inkling can still return a short reasoning segment when the lowest effort is requested.
 
@@ -53,7 +76,7 @@ python3 -I verify.py --output "$HOME/.local/share/ai-box/gufo/verification.json"
 systemctl --user status ai-box-llama-swap.service ai-box-swap-engines.service ai-box-bifrost.service
 ```
 
-The verifier exercises Qwen, Inkling and Qwen again through Bifrost. It checks arithmetic, streamed responses, three simultaneously processing sessions, 64K session settings, speculative draft and acceptance counters, Responses, JSON output and recall from a prompt exceeding 60,000 tokens. It checks gateway and router credentials, compares the two containers’ network namespaces and verifies the assigned engine port is unreachable from host loopback. The verifier runs diagnostics with `podman unshare nsenter` inside the router namespace. The report includes counts and settings without credentials, generated responses or raw prompts. These checks require real model files and a working GPU and are separate from the model-free unit tests.
+By default the verifier exercises all installed Gufo profiles through Bifrost and reloads the first if more than one is installed. Use `--model` to select or repeat IDs. It checks arithmetic, streamed responses, the configured sessions and context, optional speculation and vision, Responses, tool calls, JSON output and long-context recall. The shipped profiles use prompts exceeding 60,000 tokens. It checks gateway and router credentials, compares the two containers’ network namespaces and verifies the assigned engine port is unreachable from host loopback. The verifier runs diagnostics with `podman unshare nsenter` inside the router namespace. The report includes counts and settings without credentials, generated responses or raw prompts. These checks require real model files and a working GPU and are separate from the model-free unit tests.
 
 To inspect private listeners as the serving account while a model runs, use
 
@@ -68,4 +91,4 @@ For startup diagnostics, inspect the private Podman logs of `ai-box-gufo-MODEL_I
 systemctl --user stop ai-box-llama-swap.service
 ```
 
-To roll back, stop the router, restore the backed-up route and catalog, and restart the gateway. Preserve weights and credentials. Review the [canonical deployment notes](../../../ucore-strix-halo-ai-docs/knowledge/operations/llama-swap.md) for the appliance's broader limits.
+To roll back, stop the router, restore the backed-up route, catalog, installed snapshot and launcher (mode 0700), restore the profile helper if previously present, then restart the router and gateway. Preserve weights and credentials. Review the [canonical deployment notes](../../../ucore-strix-halo-ai-docs/knowledge/operations/llama-swap.md) for the appliance's broader limits.

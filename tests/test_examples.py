@@ -36,7 +36,7 @@ class OperatorExamples(unittest.TestCase):
         bifrost.private_write(self.config / file, (EXAMPLES / 'ai-box' / file).read_text())
         combined = self.route('ai-box/bifrost-backend.json')
         port, config, _, launchers = llama_swap.inputs()
-        self.assertEqual(set(config['models']), {'qwen4-35b-a3b', 'qwen3.8-flash-next', 'inkling-2-mini'})
+        self.assertEqual(set(config['models']), {'qwen4-35b-a3b', 'qwen3.8-27b', 'inkling-2-mini'})
         self.assertEqual(len(launchers), 3)
         self.assertIn('local-stt', combined)
         self.assertNotIn(bifrost.SPEECH_MODEL, config['models'])

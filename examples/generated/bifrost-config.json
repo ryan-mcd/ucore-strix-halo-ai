@@ -20,7 +20,7 @@
           "value": "env.AI_BOX_BACKEND_KEY",
           "models": [
             "qwen4-35b-a3b",
-            "qwen3.8-flash-next",
+            "qwen3.8-27b",
             "inkling-2-mini"
           ],
           "weight": 1
@@ -49,6 +49,7 @@
           "value": "env.AI_BOX_BACKEND_KEY",
           "models": [
             "qwen4-35b-a3b",
+            "qwen3.8-27b",
             "inkling-2-mini"
           ],
           "weight": 1
@@ -130,7 +131,7 @@
             "provider": "local-agent",
             "allowed_models": [
               "qwen4-35b-a3b",
-              "qwen3.8-flash-next",
+              "qwen3.8-27b",
               "inkling-2-mini"
             ],
             "key_ids": [
@@ -142,6 +143,7 @@
             "provider": "local-chat",
             "allowed_models": [
               "qwen4-35b-a3b",
+              "qwen3.8-27b",
               "inkling-2-mini"
             ],
             "key_ids": [

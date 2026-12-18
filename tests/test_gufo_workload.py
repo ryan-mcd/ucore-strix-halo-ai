@@ -3,6 +3,8 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import json
+import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -23,17 +25,27 @@ def module(name, path):
     return result
 
 
+profiles_module = module('profile_loader', SOURCE / 'gufo_profiles.py')
 installer = module('gufo_install', SOURCE / 'install.py')
 launcher = module('gufo_launcher', SOURCE / 'serve-gufo')
 downloader = module('gufo_download', SOURCE / 'download.py')
 
 
 class GufoWorkload(unittest.TestCase):
+    def test_default_memory_limit_is_116_gib_without_extra_swap(self):
+        profiles = profiles_module.load(SOURCE)
+        model, spec = next(iter(profiles['models'].items()))
+        spec.pop('memory_gib', None)
+        command = launcher.engine_command(model, 10001, spec, profiles['runtime'],
+                                          Path('/var/models/llm'))
+        self.assertIn('--memory=116g', command)
+        self.assertIn('--memory-swap=116g', command)
+
     def test_merge_preserves_speech_and_other_providers_and_reuses_models(self):
         route = {'port': 8090, 'speech': True, 'providers': {
             'local-chat': {'models': ['old'], 'requests': ['chat_completion']}}}
         catalog = {'models': {'old': {'cmd': '/launcher ${PORT}'}}}
-        models = json.loads((SOURCE / 'profiles.json').read_text())['models']
+        models = profiles_module.load(SOURCE)['models']
         new, updated = installer.merge(route, catalog, models)
         self.assertTrue(new['speech'])
         self.assertEqual(new['port'], 8090)
@@ -47,7 +59,7 @@ class GufoWorkload(unittest.TestCase):
             self.assertEqual(updated['models'][name]['network'], 'router')
 
     def test_engine_joins_router_and_binds_only_private_loopback(self):
-        profiles = json.loads((SOURCE / 'profiles.json').read_text())
+        profiles = profiles_module.load(SOURCE)
         for model, spec in profiles['models'].items():
             command = launcher.engine_command(model, 10001, spec, profiles['runtime'],
                                                Path('/var/models/llm'))
@@ -60,9 +72,95 @@ class GufoWorkload(unittest.TestCase):
             self.assertNotIn('--network=host', command)
             self.assertFalse(any('/api-key' in s for s in command))
             self.assertIn('--security-opt=label=type:strix_rocm.process', command)
-            for flag, value in [('--context', '65536'), ('--sessions', '3'),
-                                ('--speculative', 'dflash2')]:
+            for flag, value in [('--context', str(spec['context'])), ('--sessions', str(spec['sessions'])),
+                                ('--speculative', spec.get('speculative', 'off'))]:
                 self.assertEqual(command[command.index(flag) + 1], value)
+
+    def test_incremental_install_of_new_profile_requires_no_code_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            storage = home / 'models'
+            storage.mkdir(mode=0o700)
+            source = home / 'workload'
+            shutil.copytree(SOURCE, source)
+            profiles = source / 'profiles'
+            sample = b'mock model'
+            spec = {'model': 'weights.gguf', 'sessions': 1, 'context': 4096, 'ttl': 321,
+                    'memory_gib': 24, 'cache_ram_bytes': 1048576,
+                    'files': [{'path': 'weights.gguf', 'repo': 'test/weights',
+                               'revision': '1' * 40, 'size': len(sample),
+                               'sha256': hashlib.sha256(sample).hexdigest()}]}
+            previous_mask = os.umask(0o077)
+            self.addCleanup(os.umask, previous_mask)
+            with patch.object(installer, 'SOURCE', source), patch.object(Path, 'home', return_value=home), \
+                    patch.object(installer.llama_swap, 'MODEL_DIR', storage):
+                # Use real file ownership for the image's directory checks, even in root CI.
+                if os.getuid() == 0:
+                    self.skipTest('Requires an unprivileged account')
+                for model in ['first-llm', 'another.27b']:
+                    file = profiles / (model + '.json')
+                    file.write_text(json.dumps(spec))
+                    data = storage / 'llm' / model
+                    data.mkdir(parents=True)
+                    (data / 'weights.gguf').write_bytes(sample)
+                    installer.install(storage / 'llm', False, [model])
+                    file.unlink()  # Earlier profiles can be absent from the next source.
+                root = home / '.local/share/ai-box/gufo'
+                snapshot = json.loads((root / 'profiles.json').read_text())
+                self.assertEqual(set(snapshot['models']), {'first-llm', 'another.27b'})
+                self.assertTrue((root / 'gufo_profiles.py').is_file())
+                self.assertTrue(os.access(home / '.local/bin/serve-gufo', os.X_OK))
+                _, rendered, _, launchers = installer.llama_swap.inputs()
+                self.assertEqual(set(rendered['models']), set(snapshot['models']))
+                self.assertEqual(rendered['models']['another.27b']['ttl'], 321)
+                self.assertEqual(launchers['10001']['cmd'][-2:], ['another.27b', '10001'])
+                self.assertEqual(launchers['10001']['network'], 'router')
+                command = launcher.engine_command('another.27b', 10001, spec, snapshot['runtime'], storage)
+                self.assertNotIn('--mmproj', command)
+                self.assertNotIn('--dflash-model', command)
+                self.assertIn('--memory=24g', command)
+                self.assertIn('--memory-swap=24g', command)
+                self.assertIn('--cache-ram-bytes=1048576', command)
+                self.assertEqual(command[command.index('--speculative') + 1], 'off')
+
+    def test_requested_q8_assets_and_profile_selection(self):
+        name = 'qwen3.8-27b'
+        selected = profiles_module.load(SOURCE, [name])['models']
+        self.assertEqual(list(selected), [name])
+        profile = selected[name]
+        self.assertEqual(profile['model'], 'Qwen3.8-27B-UD-Q8_K_XL.gguf')
+        target = next(item for item in profile['files'] if item['path'] == profile['model'])
+        self.assertEqual(target['repo'], 'unsloth/Qwen3.8-27B-GGUF')
+        self.assertEqual(target['sha256'], 'af36ecb6b5db1407953345b746c14ac93f0657dda413910b4348683a2d990377')
+        self.assertEqual((profile['context'], profile['sessions'], profile['speculative']),
+                         (65536, 3, 'dflash2'))
+        with self.assertRaisesRegex(ValueError, 'Unknown Gufo model'):
+            profiles_module.load(SOURCE, [name, 'missing'])
+
+    def test_profiles_reject_unsafe_and_inconsistent_assets(self):
+        spec = profiles_module.load(SOURCE)['models']['inkling-2-mini']
+        for name in ['../bad', '-flag', 'two words', 'bad/name', 'evil;cmd']:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                profiles_module.validate(name, spec)
+        for field, value in [('path', '../bad.gguf'), ('path', '/absolute.gguf'),
+                             ('repo', 'x/../y'), ('size', -1), ('revision', 'main'), ('sha256', 'bad')]:
+            changed = dict(spec['files'][0], **{field: value})
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                profiles_module.validate('test', dict(spec, files=[changed, *spec['files'][1:]]))
+        for values in [dict(sessions=True), dict(context=-1), dict(ttl=-1), dict(cmd='other'),
+                       dict(speculative='off'), dict(projector='unverified.gguf'),
+                       dict(files=spec['files'] * 2)]:
+            with self.assertRaises(ValueError):
+                profiles_module.validate('test', dict(spec, **values))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'test').symlink_to(root)
+            with self.assertRaisesRegex(ValueError, 'symlink'):
+                profiles_module.asset_path(root, 'test', spec['files'][0])
+
+    def test_do_not_replace_unrelated_engine(self):
+        with self.assertRaisesRegex(ValueError, 'another launcher'):
+            installer.merge({}, {'models': {'existing': {'cmd': '/other'}}}, {'existing': {}})
 
     def test_stop_refuses_to_remove_an_unrelated_container(self):
         with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess(

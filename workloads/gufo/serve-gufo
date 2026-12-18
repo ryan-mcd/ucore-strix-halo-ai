@@ -2,16 +2,18 @@
 """Run one private Gufo engine inside the llama-swap network namespace."""
 import argparse
 import fcntl
-import json
 import os
 from pathlib import Path
 import re
 import signal
 import subprocess
+import sys
 import time
 
 ROOT = Path.home() / '.local/share/ai-box/gufo'
 PODMAN = '/usr/bin/podman'
+sys.path.extend([str(Path(__file__).resolve().parent), str(ROOT)])
+import gufo_profiles
 
 
 def engine_name(model):
@@ -32,28 +34,35 @@ def stop(model):
 
 
 def engine_command(model, port, profile, image, store):
-    return [PODMAN, 'run', '--detach', '--pull=never', '--name', engine_name(model),
+    memory = str(profile.get('memory_gib', 116)) + 'g'
+    cache = profile.get('cache_ram_bytes', 4 * 1024**3)
+    command = [PODMAN, 'run', '--detach', '--pull=never', '--name', engine_name(model),
             '--label=ai-box.workload=gufo', '--runtime=crun',
             '--userns=keep-id:uid=1000,gid=1000', '--group-add=keep-groups',
             '--device=/dev/kfd', '--device=/dev/dri/renderD128',
             '--security-opt=label=type:strix_rocm.process', '--security-opt=no-new-privileges',
             '--cap-drop=all', '--read-only', '--tmpfs=/tmp:rw,nosuid,nodev,size=4g',
             '--env=HOME=/tmp/gufo-home', '--ulimit=memlock=-1:-1',
-            '--memory=96g', '--memory-swap=96g', '--pids-limit=512',
+            f'--memory={memory}', f'--memory-swap={memory}', '--pids-limit=512',
             '--http-proxy=false', '--no-healthcheck', '--log-driver=k8s-file', '--log-opt=max-size=2mb',
             '--network=container:ai-box-llama-swap',
             '--volume', f'{store / model}:/models:ro,Z', image,
             'gufo', 'serve', '--host=127.0.0.1', f'--port={port}', '--log-level=warn',
             'llm', '--model', '/models/' + profile['model'],
             '--served-model-name', model, '--context', str(profile['context']),
-            '--sessions', str(profile['sessions']), '--speculative', profile['speculative'],
-            '--dflash-model', '/models/' + profile['drafter'],
-            '--mmproj', '/models/' + profile['projector'], '--cache-ram-bytes=4294967296']
+            '--sessions', str(profile['sessions']), f'--cache-ram-bytes={cache}']
+    command.extend(['--speculative', profile.get('speculative', 'off')])
+    if 'drafter' in profile:
+        command.extend([gufo_profiles.DRAFT_FLAGS[profile['speculative']],
+                        '/models/' + profile['drafter']])
+    if 'projector' in profile:
+        command.extend(['--mmproj', '/models/' + profile['projector']])
+    return command
 
 
 def launch(model, port):
-    profiles = json.loads((ROOT / 'profiles.json').read_text())
-    profile = profiles['models'][model]
+    profiles = gufo_profiles.read(ROOT / 'profiles.json')
+    profile = gufo_profiles.select(profiles['models'], [model])[model]
     image = profiles['runtime']
     if not re.fullmatch(r'ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:[a-f0-9]{64}', image):
         raise ValueError('Expected the pinned Gufo runtime')
@@ -65,7 +74,7 @@ def launch(model, port):
         stopping.unlink(missing_ok=True)
         store = Path('/var/models/llm')
         for spec in profile['files']:
-            path = store / model / spec['path']
+            path = gufo_profiles.asset_path(store, model, spec)
             if path.is_symlink() or path.stat().st_size != spec['size']:
                 raise ValueError(f'Missing verified model asset {path}')
         stopped = False
@@ -106,7 +115,7 @@ def launch(model, port):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stop', action='store_true')
-    parser.add_argument('model', choices=['qwen4-35b-a3b', 'inkling-2-mini'])
+    parser.add_argument('model', type=gufo_profiles.model_id)
     parser.add_argument('port', type=int, nargs='?')
     args = parser.parse_args()
     if os.geteuid() == 0:

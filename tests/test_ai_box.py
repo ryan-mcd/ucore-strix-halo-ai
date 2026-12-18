@@ -2,6 +2,7 @@
 import importlib.machinery
 import importlib.util
 from pathlib import Path
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,15 @@ box=importlib.util.module_from_spec(spec)
 loader.exec_module(box)
 
 
+class GttProfile(unittest.TestCase):
+    def test_bootc_requests_116_gib_through_ttm(self):
+        path = ROOT / 'system_files/usr/lib/bootc/kargs.d/90-ai-box-gtt.toml'
+        profile = tomllib.loads(path.read_text())
+        self.assertEqual(profile['match-architectures'], ['x86_64'])
+        size = 116 * 1024**3
+        self.assertEqual(profile['kargs'], [f'ttm.pages_limit={size // 4096}'])
+
+
 class DoctorPreflight(unittest.TestCase):
     def setUp(self):
         self.files = {
@@ -19,6 +29,7 @@ class DoctorPreflight(unittest.TestCase):
             '/proc/cmdline': 'quiet',
             '/sys/fs/selinux/enforce': '1\n',
             '/sys/class/drm/renderD128/device/vendor': '0x1002\n',
+            '/sys/class/drm/renderD128/device/mem_info_gtt_total': '67147399168\n',
             '/sys/module/ttm/parameters/pages_limit': '33554432\n',
             '/sys/module/amdgpu/parameters/gttsize': '-1\n',
         }
@@ -44,8 +55,16 @@ class DoctorPreflight(unittest.TestCase):
         report = self.report()
         self.assertEqual(report['ttm.pages_limit'], '33554432')
         self.assertEqual(report['amdgpu.gttsize'], '-1')
+        self.assertEqual(report['render_devices'][0]['gtt_total_bytes'], 67147399168)
         self.assertEqual(report['model_storage']['path'], '/var/models')
         self.assertTrue(report['ready'])
+
+    def test_unavailable_gtt_size_is_informational(self):
+        for value in (PermissionError(), FileNotFoundError(), 'unknown'):
+            self.files['/sys/class/drm/renderD128/device/mem_info_gtt_total'] = value
+            report = self.report()
+            self.assertIsNone(report['render_devices'][0]['gtt_total_bytes'])
+            self.assertTrue(report['ready'])
 
     def test_pasta_is_required_and_removed_slirp_is_not_a_prerequisite(self):
         report = self.report(missing_tools={'slirp4netns'})

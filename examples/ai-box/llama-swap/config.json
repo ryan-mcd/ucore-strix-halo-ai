@@ -2,18 +2,21 @@
   "models": {
     "qwen4-35b-a3b": {
       "cmd": "./.local/bin/serve-gufo ${MODEL_ID} ${PORT}",
+      "cmdStop": "./.local/bin/serve-gufo --stop ${MODEL_ID}",
       "network": "router",
       "checkEndpoint": "/ready",
       "ttl": 900
     },
-    "qwen3.8-flash-next": {
+    "qwen3.8-27b": {
       "cmd": "./.local/bin/serve-gufo ${MODEL_ID} ${PORT}",
+      "cmdStop": "./.local/bin/serve-gufo --stop ${MODEL_ID}",
       "network": "router",
       "checkEndpoint": "/ready",
-      "ttl": 300
+      "ttl": 900
     },
     "inkling-2-mini": {
       "cmd": "./.local/bin/serve-gufo ${MODEL_ID} ${PORT}",
+      "cmdStop": "./.local/bin/serve-gufo --stop ${MODEL_ID}",
       "network": "router",
       "checkEndpoint": "/ready",
       "ttl": 900

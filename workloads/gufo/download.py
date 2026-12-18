@@ -7,8 +7,12 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import time
 import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gufo_profiles
 
 
 def verified(path, spec):
@@ -39,6 +43,8 @@ def trim_verified_prefix(path, spec):
 
 
 def segment(url, path, start, end):
+    if path.is_symlink():
+        raise ValueError(f'Refusing symlink {path}')
     for attempt in range(10):
         have = path.stat().st_size if path.exists() else 0
         position = start + have
@@ -69,8 +75,12 @@ def parallel_download(url, part, spec, pool):
     # Reuse the contiguous prefix from curl, with independently resumable ranges.
     # This avoids per-connection throughput limits on large public model shards.
     chunks = part.with_suffix('.ranges')
+    if chunks.is_symlink():
+        raise ValueError(f'Refusing symlink {chunks}')
     chunks.mkdir(mode=0o700, exist_ok=True)
     metadata = chunks / 'metadata.json'
+    if metadata.is_symlink():
+        raise ValueError(f'Refusing symlink {metadata}')
     if metadata.exists():
         info = json.loads(metadata.read_text())
         if info['sha256'] != spec['sha256']:
@@ -88,6 +98,8 @@ def parallel_download(url, part, spec, pool):
     for task in concurrent.futures.as_completed(tasks):
         task.result()
     complete = part.with_suffix('.assembling')
+    if complete.is_symlink():
+        raise ValueError(f'Refusing symlink {complete}')
     with complete.open('wb') as output:
         if part.exists():
             with part.open('rb') as stream:
@@ -102,7 +114,7 @@ def parallel_download(url, part, spec, pool):
 
 
 def fetch(root, model, spec, pool):
-    target = root / model / spec['path']
+    target = gufo_profiles.asset_path(root, model, spec)
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if verified(target, spec):
         print(f'Verified existing {model}/{spec["path"]}', flush=True)
@@ -127,11 +139,12 @@ def fetch(root, model, spec, pool):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', type=Path, default=Path('/var/models/llm'))
+    parser.add_argument('--model', action='append', help='Profile ID (repeatable, default all)')
     args = parser.parse_args()
     if os.geteuid() == 0:
         parser.error('Run as the serving account')
     os.umask(0o077)
-    profiles = json.loads(Path(__file__).with_name('profiles.json').read_text())
+    profiles = gufo_profiles.load(Path(__file__).resolve().parent, args.model)
     root = args.directory.resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     jobs = [(model, spec) for model, cfg in profiles['models'].items() for spec in cfg['files']]

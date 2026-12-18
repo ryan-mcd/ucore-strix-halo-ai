@@ -1,0 +1,3 @@
+# 128 GiB Strix Halo profile. AMDGPU follows TTM, which counts 4 KiB pages.
+match-architectures = ["x86_64"]
+kargs = ["ttm.pages_limit=30408704"]

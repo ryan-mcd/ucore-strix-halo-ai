@@ -10,11 +10,15 @@ import re
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 import zlib
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gufo_profiles
 
 
 def request(base, path, key, payload=None):
@@ -65,7 +69,11 @@ def text(result):
     return result['choices'][0]['message'].get('content') or ''
 
 
-def check_model(model, base, client, port):
+def check_model(model, base, client, port, profile):
+    sessions = profile['sessions']
+    context = profile['context']
+    speculative = profile.get('speculative', 'off')
+    vision = 'projector' in profile
     start = time.monotonic()
     answer = api(base, '/v1/chat/completions', client,
                  chat(model, 'Calculate 17 plus 25. Reply with only the number.'))
@@ -90,12 +98,12 @@ def check_model(model, base, client, port):
         ['podman', 'ps', '--filter=label=ai-box.workload=gufo', '--format={{.Names}}'],
         text=True).split()
     assert set(containers) == {f'ai-box-gufo-{model}'}, containers
-    assert props['total_slots'] == 3, props
-    assert props['default_generation_settings']['n_ctx'] == 65536, props
+    assert props['total_slots'] == sessions, props
+    assert props['default_generation_settings']['n_ctx'] == context, props
     slots = diagnostic('/slots')
-    assert len(slots) == 3 and all(s['n_ctx'] == 65536 for s in slots), slots
+    assert len(slots) == sessions and all(s['n_ctx'] == context for s in slots), slots
     before = metrics(router_pid, port)
-    barrier = threading.Barrier(3)
+    barrier = threading.Barrier(sessions)
 
     def generate(index):
         barrier.wait()
@@ -117,8 +125,8 @@ def check_model(model, base, client, port):
         return {'usage': result.get('usage', {})}
 
     peak = speculative_peak = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        tasks = [pool.submit(generate, i) for i in range(3)]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=sessions) as pool:
+        tasks = [pool.submit(generate, i) for i in range(sessions)]
         while not all(task.done() for task in tasks):
             live = diagnostic('/slots')
             peak = max(peak, sum(bool(s['is_processing']) for s in live))
@@ -126,13 +134,17 @@ def check_model(model, base, client, port):
                 s['is_processing'] and s['speculative'] for s in live))
             time.sleep(0.05)
         concurrent_results = [task.result() for task in tasks]
-    assert peak == 3, f'Observed only {peak} simultaneous sessions'
-    assert speculative_peak == 3, f'Observed speculation in only {speculative_peak} sessions'
-    after = metrics(router_pid, port)
-    prefix = 'llamacpp:spec_decode_num_'
-    proposed = after[prefix + 'draft_tokens_total'] - before[prefix + 'draft_tokens_total']
-    accepted = after[prefix + 'accepted_tokens_total'] - before[prefix + 'accepted_tokens_total']
-    assert proposed > 0 and accepted > 0, (proposed, accepted)
+    assert peak == sessions, f'Observed only {peak} simultaneous sessions'
+    proposed = accepted = 0
+    if speculative != 'off':
+        assert speculative_peak == sessions, f'Observed speculation in only {speculative_peak} sessions'
+        after = metrics(router_pid, port)
+        prefix = 'llamacpp:spec_decode_num_'
+        proposed = after[prefix + 'draft_tokens_total'] - before[prefix + 'draft_tokens_total']
+        accepted = after[prefix + 'accepted_tokens_total'] - before[prefix + 'accepted_tokens_total']
+        assert proposed > 0 and accepted > 0, (proposed, accepted)
+    else:
+        assert speculative_peak == 0, 'Unexpected speculation'
     response = api(base, '/v1/responses', client, {
         'model': 'local-agent/' + model, 'store': False,
         'input': 'Calculate 8 times 7. Reply with only the number.',
@@ -155,6 +167,51 @@ def check_model(model, base, client, port):
     assert call['name'] == 'add'
     arguments = json.loads(call['arguments'])
     assert arguments['a'] + arguments['b'] == 42
+    if vision:
+        check_vision(model, base, client)
+    target = min(62000, context - max(512, context // 20))
+    repeats = target
+    for _ in range(3):
+        long_prompt = ('Remember the access code ORBIT42. Read this filler, then repeat the code.\n'
+                       + ' alpha' * repeats + '\nWhat was the access code? Reply only with the code.')
+        token_count = len(diagnostic('/tokenize', {'content': long_prompt})['tokens'])
+        if abs(token_count - target) <= target // 32:
+            break
+        repeats = max(1, int(repeats * target / token_count))
+    assert abs(token_count - target) <= target // 32, token_count
+    long_barrier = threading.Barrier(sessions)
+
+    def long_recall(index):
+        code = f'ORBIT{42 + index}'
+        prompt = long_prompt.replace('ORBIT42', code)
+        long_barrier.wait()
+        result = api(base, '/v1/chat/completions', client,
+                     chat(model, prompt, max_tokens=128))
+        assert code in text(result), 'Long-context recall failed'
+        return result.get('usage', {})
+
+    long_peak = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=sessions) as pool:
+        tasks = [pool.submit(long_recall, i) for i in range(sessions)]
+        while not all(task.done() for task in tasks):
+            live = diagnostic('/slots')
+            long_peak = max(long_peak, sum(bool(s['is_processing']) for s in live))
+            time.sleep(0.1)
+        long_usage = [task.result() for task in tasks]
+    assert long_peak == sessions, f'Observed only {long_peak} simultaneous long-context sessions'
+    return dict(model=model, context=context, sessions=sessions, peak_sessions=peak,
+                speculative=speculative, speculative_sessions=speculative_peak,
+                draft_tokens=proposed, accepted_tokens=accepted,
+                arithmetic=True, responses=True, json_output=True, streaming=True,
+                tool_call=True, vision=vision,
+                shared_network=True, engine_host_port_closed=True, vision_advertised=props['modalities']['vision'],
+                long_prompt_tokens=token_count, long_context_recall=True,
+                long_context_sessions=long_peak, long_context_usage=long_usage,
+                concurrent_results=concurrent_results,
+                seconds=round(time.monotonic() - start, 2))
+
+
+def check_vision(model, base, client):
     def chunk(kind, data):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
     png = (b'\x89PNG\r\n\x1a\n' +
@@ -168,50 +225,11 @@ def check_model(model, base, client, port):
             'url': 'data:image/png;base64,' + base64.b64encode(png).decode()}}]
     seen = api(base, '/v1/chat/completions', client, vision)
     assert 'red' in text(seen).lower(), 'Vision inference failed'
-    repeats = 62000
-    for _ in range(3):
-        long_prompt = ('Remember the access code ORBIT42. Read this filler, then repeat the code.\n'
-                       + ' alpha' * repeats + '\nWhat was the access code? Reply only with the code.')
-        token_count = len(diagnostic('/tokenize', {'content': long_prompt})['tokens'])
-        if 60000 <= token_count <= 64000:
-            break
-        repeats = max(1, int(repeats * 62000 / token_count))
-    assert 60000 <= token_count <= 64000, token_count
-    long_barrier = threading.Barrier(3)
-
-    def long_recall(index):
-        code = f'ORBIT{42 + index}'
-        prompt = long_prompt.replace('ORBIT42', code)
-        long_barrier.wait()
-        result = api(base, '/v1/chat/completions', client,
-                     chat(model, prompt, max_tokens=128))
-        assert code in text(result), 'Long-context recall failed'
-        return result.get('usage', {})
-
-    long_peak = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        tasks = [pool.submit(long_recall, i) for i in range(3)]
-        while not all(task.done() for task in tasks):
-            live = diagnostic('/slots')
-            long_peak = max(long_peak, sum(bool(s['is_processing']) for s in live))
-            time.sleep(0.1)
-        long_usage = [task.result() for task in tasks]
-    assert long_peak == 3, f'Observed only {long_peak} simultaneous long-context sessions'
-    return dict(model=model, context=65536, sessions=3, peak_sessions=peak,
-                speculative='dflash2', speculative_sessions=speculative_peak,
-                draft_tokens=proposed, accepted_tokens=accepted,
-                arithmetic=True, responses=True, json_output=True, streaming=True,
-                tool_call=True, vision=True,
-                shared_network=True, engine_host_port_closed=True, vision_advertised=props['modalities']['vision'],
-                long_prompt_tokens=token_count, long_context_recall=True,
-                long_context_sessions=long_peak, long_context_usage=long_usage,
-                concurrent_results=concurrent_results,
-                seconds=round(time.monotonic() - start, 2))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--model', choices=['qwen4-35b-a3b', 'inkling-2-mini'], action='append')
+    parser.add_argument('--model', action='append', help='Installed profile ID (repeatable)')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     config = Path.home() / '.config/ai-box'
@@ -219,7 +237,11 @@ def main():
     backend = (config / 'api-key').read_text().strip()
     catalog = json.loads((config / 'llama-swap/config.json').read_text())['models']
     ports = {model: 10001 + i for i, model in enumerate(sorted(catalog))}
-    models = args.model or ['qwen4-35b-a3b', 'inkling-2-mini', 'qwen4-35b-a3b']
+    installed = gufo_profiles.read(Path.home() / '.local/share/ai-box/gufo/profiles.json')
+    profiles = gufo_profiles.select(installed['models'], args.model)
+    models = args.model or list(profiles)
+    if not args.model and len(models) > 1:
+        models.append(models[0])  # Exercise unloading and reloading the first model.
     report = {'at': datetime.now(timezone.utc).isoformat(), 'checks': []}
     def gateway_pid():
         return int(subprocess.check_output(
@@ -257,7 +279,7 @@ def main():
     ids = {entry['id'] for entry in api(base, '/v1/models', client)['data']}
     assert all('local-agent/' + model in ids for model in set(models)), ids
     for model in models:
-        result = check_model(model, base, client, ports[model])
+        result = check_model(model, base, client, ports[model], profiles[model])
         assert gateway_pid() == gateway, 'Bifrost restarted during model switching'
         result['gateway_stable'] = True
         report['checks'].append(result)

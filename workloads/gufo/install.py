@@ -9,15 +9,17 @@ import shutil
 import subprocess
 import sys
 
-sys.path.insert(0, '/usr/share/ai-box')
+sys.path.append('/usr/share/ai-box')
 import bifrost
 import llama_swap
 
 SOURCE = Path(__file__).resolve().parent
 sys.path.insert(0, str(SOURCE))
+import gufo_profiles
 from download import verified
 
 OPERATIONS = ['chat_completion', 'chat_completion_stream', 'responses', 'responses_stream']
+LAUNCH = './.local/bin/serve-gufo ${MODEL_ID} ${PORT}'
 
 
 def merge(route, catalog, models):
@@ -32,28 +34,44 @@ def merge(route, catalog, models):
     provider['models'] = list(dict.fromkeys([*provider['models'], *models]))
     provider['requests'] = list(dict.fromkeys([*provider['requests'], *OPERATIONS]))
     catalog.setdefault('models', {})
-    for name in models:
+    for name, profile in models.items():
+        existing = catalog['models'].get(name)
+        if existing and existing.get('cmd') != LAUNCH:
+            raise ValueError(f'Model ID already belongs to another launcher: {name}')
         catalog['models'][name] = {
-            'cmd': './.local/bin/serve-gufo ${MODEL_ID} ${PORT}',
+            'cmd': LAUNCH,
             'cmdStop': './.local/bin/serve-gufo --stop ${MODEL_ID}',
-            'checkEndpoint': '/ready', 'network': 'router', 'ttl': 900
+            'checkEndpoint': '/ready', 'network': 'router', 'ttl': profile.get('ttl', 900)
         }
     return route, catalog
+
+
+def snapshot(profiles, catalog, installed):
+    """Keep earlier selections, including operator profiles outside this checkout."""
+    models = dict(profiles['models'])
+    kept = [name for name, entry in catalog['models'].items()
+            if entry.get('cmd') == LAUNCH and name not in models]
+    if kept:
+        previous = gufo_profiles.read(installed)
+        if previous['runtime'] != profiles['runtime']:
+            raise ValueError('Select all installed Gufo models when changing runtimes')
+        models.update(gufo_profiles.select(previous['models'], kept))
+    return dict(profiles, models=models)
 
 
 def install(assets, activate, selected=None):
     if os.geteuid() == 0:
         raise ValueError('Run as the serving account')
     os.umask(0o077)
+    profiles = gufo_profiles.load(SOURCE, selected)
+    models = profiles['models']
     llama_swap.initialize()
-    profiles = json.loads((SOURCE / 'profiles.json').read_text())
-    models = {name: spec for name, spec in profiles['models'].items()
-              if selected is None or name in selected}
     assets = assets.resolve()
-    storage = Path('/var/models/llm')
+    storage = llama_swap.MODEL_DIR / 'llm'
+    llama_swap.private_dir(storage)
     def source_asset(model, spec):
-        source = assets / model / spec['path']
-        return source if source.exists() else storage / model / spec['path']
+        source = gufo_profiles.asset_path(assets, model, spec)
+        return source if source.exists() else gufo_profiles.asset_path(storage, model, spec)
     # Complete verification before moving assets or changing service configuration.
     for model, profile in models.items():
         for spec in profile['files']:
@@ -66,22 +84,28 @@ def install(assets, activate, selected=None):
         route = bifrost.backend_route()
     else:
         route = {'port': 8080}
-    catalog = json.loads(llama_swap.private_read(catalog_file)) if catalog_file.exists() else {'models': {}}
+    catalog = (json.loads(llama_swap.private_read(catalog_file), object_pairs_hook=gufo_profiles.unique_fields)
+               if catalog_file.exists() else {'models': {}})
     # The launcher is shared even when updating a single model.
     for spec in catalog['models'].values():
-        if spec.get('cmd') == './.local/bin/serve-gufo ${MODEL_ID} ${PORT}':
+        if spec.get('cmd') == LAUNCH:
             spec['network'] = 'router'
     route, catalog = merge(route, catalog, models)
     llama_swap.render(route, catalog, llama_swap.backend_key(config / 'api-key'))
+    runtime = Path.home() / '.local/share/ai-box/gufo'
+    scripts = Path.home() / '.local/bin'
+    installed = runtime / 'profiles.json'
+    combined = snapshot(profiles, catalog, installed)
     backup = config / 'backups' / ('gufo-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ'))
     backup.mkdir(mode=0o700, parents=True)
-    for path in (route_file, catalog_file):
+    for path in (route_file, catalog_file, installed, scripts / 'serve-gufo',
+                 runtime / 'gufo_profiles.py'):
         if path.exists():
             shutil.copyfile(path, backup / path.name)
     for model, profile in models.items():
         for spec in profile['files']:
             old = source_asset(model, spec)
-            target = storage / model / spec['path']
+            target = gufo_profiles.asset_path(storage, model, spec)
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             if old != target:
                 if target.exists():
@@ -89,17 +113,15 @@ def install(assets, activate, selected=None):
                         raise ValueError(f'Existing different asset {target}')
                 else:
                     old.replace(target)
-    runtime = Path.home() / '.local/share/ai-box/gufo'
     runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
-    scripts = Path.home() / '.local/bin'
     scripts.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if SOURCE.resolve() != runtime.resolve():
-        shutil.copyfile(SOURCE / 'profiles.json', runtime / 'profiles.json')
     # A previous launcher may still own a proxy. Let it finish cleanup before
     # replacing its stop command or changing the router's port forwards.
     if activate:
         subprocess.run(['systemctl', '--user', 'stop', 'ai-box-llama-swap.service'], check=True)
-    shutil.copyfile(SOURCE / 'serve-gufo', scripts / 'serve-gufo')
+    bifrost.private_write(runtime / 'gufo_profiles.py', (SOURCE / 'gufo_profiles.py').read_text())
+    bifrost.private_write(installed, json.dumps(combined, indent=2) + '\n')
+    bifrost.private_write(scripts / 'serve-gufo', (SOURCE / 'serve-gufo').read_text())
     (scripts / 'serve-gufo').chmod(0o700)
     unit = Path.home() / '.config/systemd/user/ai-box-swap-engines.service.d/gufo.conf'
     unit.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -108,7 +130,8 @@ def install(assets, activate, selected=None):
     bifrost.private_write(catalog_file, json.dumps(catalog, indent=2) + '\n')
     bifrost.install(**route)
     if activate:
-        subprocess.run(['/usr/bin/ai-box-llama-swap', 'check'], check=True)
+        if llama_swap.check():
+            raise ValueError('llama-swap rejected the installed configuration')
         standard = Path('/usr/share/containers/systemd/users/ai-box-llama-swap.container')
         if not standard.exists():
             # Compatibility for images that shipped the vendor file outside
@@ -127,7 +150,9 @@ def install(assets, activate, selected=None):
         subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True)
         subprocess.run(['systemctl', '--user', 'restart', 'ai-box-llama-swap.service'], check=True)
         subprocess.run(['systemctl', '--user', 'restart', 'ai-box-bifrost.service'], check=True)
-    print(f'Installed {", ".join(models)} with context=65536, sessions=3 and DFlash2.')
+    for name, profile in models.items():
+        print(f"Installed {name} with context={profile['context']}, sessions={profile['sessions']}, "
+              f"speculative={profile.get('speculative', 'off')}")
     print(f'Previous route and catalog retained under {backup}')
 
 
@@ -135,6 +160,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--assets', type=Path, default=Path('/var/models/llm'))
     parser.add_argument('--activate', action='store_true')
-    parser.add_argument('--model', choices=['qwen4-35b-a3b', 'inkling-2-mini'], action='append')
+    parser.add_argument('--model', action='append', help='Profile ID (repeatable, default all)')
     args = parser.parse_args()
     install(args.assets, args.activate, args.model)

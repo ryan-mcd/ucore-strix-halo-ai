@@ -41,6 +41,20 @@
           ],
           "contextWindow": 65536,
           "maxTokens": 16384
+        },
+        {
+          "id": "local-agent/qwen3.8-27b",
+          "name": "Qwen3.8 27B Q8",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 65536,
+          "maxTokens": 16384
         }
       ]
     },
@@ -74,6 +88,20 @@
         {
           "id": "local-agent/inkling-2-mini",
           "name": "Inkling 2 Mini",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 65536,
+          "maxTokens": 16384
+        },
+        {
+          "id": "local-agent/qwen3.8-27b",
+          "name": "Qwen3.8 27B Q8",
           "reasoning": true,
           "thinkingLevelMap": {
             "off": "none"

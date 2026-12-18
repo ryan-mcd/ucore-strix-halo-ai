@@ -17,13 +17,26 @@ These links expect the two directories side by side. The documentation destinati
 
 The compatibility target is the whole Framework Desktop, using working Bluefin as the reference. The image includes Fedora hardware support/firmware, network backends, Mesa graphics/video, ALSA/PipeWire audio, storage diagnostics and USB4 authorization tooling. Build checks cover graphics, NPU, networking, Bluetooth, audio, NVMe, USB/USB4, input, thermal monitoring and TPM module availability on x86_64. Boot, display/audio outputs, expansion cards, power management and firmware updates still require actual platform acceptance. See [hardware support and installation](../ucore-strix-halo-ai-docs/knowledge/hardware/support.md). These additions apply to the built appliance image; an already downloaded stock Fedora CoreOS live ISO is a separate environment and does not acquire them.
 
+## GPU memory on the 128 GiB appliance
+
+The [bootc profile](system_files/usr/lib/bootc/kargs.d/90-ai-box-gtt.toml) requests a 116 GiB GPU mapping limit on x86_64. It assumes 4 KiB pages and applies to every x86_64 deployment of this image. Remove or resize it before building for smaller machines. Gufo's separate 116 GiB container cap shares the same physical RAM. Monitor host memory under load.
+
+On an existing rpm-ostree host, inspect `rpm-ostree kargs` for overrides to `ttm.pages_limit` and `amdgpu.gttsize`. With both absent, stage the TTM setting once and reboot when ready. AMDGPU follows TTM by default on the tested kernel.
+
+```sh
+sudo rpm-ostree kargs --append-if-missing=ttm.pages_limit=30408704
+sudo systemctl reboot
+```
+
+After reboot, check `ai-box doctor` or `cat /sys/class/drm/renderD*/device/mem_info_gtt_total` for `124554051584` bytes on the AMD GPU. Recheck after kernel changes. See [verification and rollback](../ucore-strix-halo-ai-docs/knowledge/hardware/kernel-tuning.md).
+
 ## Prepare a serving account
 
 Create a dedicated unprivileged account, then run `sudo ai-box-provision --serving YOUR_SERVICE`. The helper grants AMD render access, allocates subordinate IDs, enables linger, and checks rootless Podman. `sudo ai-box-provision --check` verifies access. Run `ai-box doctor` as the serving account to see host diagnostics. A fresh host can supply the account and `/etc/ai-box/serving-account` through [Butane](../ucore-strix-halo-ai-docs/knowledge/operations/provisioning.md).
 
 ## Configuration examples
 
-The [Gufo workload](workloads/gufo/README.md) installs verified Qwen4 and Inkling 4-bit profiles with 64K contexts, three sessions and DFlash2, running privately inside the authenticated llama-swap network namespace.
+The [Gufo workload](workloads/gufo/README.md) installs 4-bit Qwen4 and Inkling and [8-bit Qwen3.8 27B](workloads/gufo/profiles/qwen3.8-27b.json) with 64K contexts, three sessions and DFlash2, running privately inside the authenticated llama-swap network namespace. [Add another supported Gufo model](workloads/gufo/README.md#add-a-profile) with one JSON file.
 
 [Choose a route and try sample requests](examples/README.md). The [combined Bifrost route](examples/ai-box/bifrost-backend.json) and [llama-swap catalog](examples/ai-box/llama-swap/config.json) mirror the serving account's `~/.config/ai-box/` directory. Separate [language-only](examples/routes/swap-only.json), [speech-only](examples/routes/speech-only.json) and [single-engine](examples/routes/single-backend.json) files cover smaller setups.
 

@@ -1,0 +1,31 @@
+{
+  "context": 65536,
+  "sessions": 3,
+  "speculative": "dflash2",
+  "model": "Qwen3.8-27B-UD-Q8_K_XL.gguf",
+  "drafter": "Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+  "projector": "mmproj-BF16.gguf",
+  "files": [
+    {
+      "path": "Qwen3.8-27B-UD-Q8_K_XL.gguf",
+      "size": 31457991680,
+      "sha256": "af36ecb6b5db1407953345b746c14ac93f0657dda413910b4348683a2d990377",
+      "repo": "unsloth/Qwen3.8-27B-GGUF",
+      "revision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9"
+    },
+    {
+      "path": "mmproj-BF16.gguf",
+      "size": 931146432,
+      "sha256": "83ee4f4f205fa514161778c41df1ea14144faa0f713510893b63c2395f5c2d53",
+      "repo": "unsloth/Qwen3.8-27B-GGUF",
+      "revision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9"
+    },
+    {
+      "path": "Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+      "repo": "z-lab/Qwen3.8-27B-DFlash2-GGUF",
+      "revision": "2d9571f8ce46e151f61c6499c99dee6079e1d610",
+      "size": 1143006816,
+      "sha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd"
+    }
+  ]
+}
