@@ -1,0 +1,28 @@
+ARG BASE=docker.io/kyuz0/vllm-therock-gfx1151@sha256:52632356c12c5386a1511fc4b02f17974c9b030c62abf0571583d3edb6adc8c7
+FROM ${BASE} AS build
+WORKDIR /src
+COPY source.tar.gz .
+RUN echo '23806e98ed22d45a1ac15c50409c9c676ca53eb58a6ad5d6278c045da161d749  source.tar.gz' | sha256sum --check - && \
+    tar -xzf source.tar.gz --strip-components=1 --wildcards '*/engine/*' '*/LICENSE'
+# The separate ncx pack targets require CUDA::cudart even on HIP. Stop after
+# the GGUF server and its unit tests. Leave inference code unchanged.
+RUN set -eu; \
+    file=engine/src/nemochonk/CMakeLists.txt; \
+    test "$(grep -c '^# ---- ncx: .strata v3.1 pack runtime' "$file")" = 1; \
+    sed -i '/^# ---- ncx: .strata v3.1 pack runtime/i return()' "$file"; \
+    export ROCM_PATH="$ROCM_DEVEL_PATH" HIP_PATH="$ROCM_DEVEL_PATH" HIP_PLATFORM=amd; \
+    export PATH="$ROCM_PATH/llvm/bin:$ROCM_PATH/bin:$PATH" LD_LIBRARY_PATH="$ROCM_PATH/lib:$LD_LIBRARY_PATH"; \
+    export HIPCXX="$ROCM_PATH/llvm/bin/clang++" CC=/usr/bin/gcc CXX=/usr/bin/g++; \
+    cmake -G Ninja -S engine/src/nemochonk -B build -DNEMOCHONK_HIP=ON \
+        -DCMAKE_HIP_ARCHITECTURES=gfx1151 -DCMAKE_HIP_COMPILER_ROCM_ROOT="$ROCM_PATH" \
+        -DCMAKE_PREFIX_PATH="$ROCM_PATH" -DCMAKE_BUILD_TYPE=Release; \
+    cmake --build build --target strata-nemochonk nc_unit_test -j6
+
+FROM ${BASE}
+LABEL org.opencontainers.image.source="https://github.com/Niko1221/Strata" \
+      org.opencontainers.image.revision="1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2"
+COPY --from=build /src/build/strata-nemochonk /src/build/nc_unit_test /usr/local/bin/
+COPY --from=build /src/LICENSE /usr/share/licenses/strata/LICENSE
+WORKDIR /tmp
+USER 1000:1000
+ENTRYPOINT ["/usr/local/bin/strata-nemochonk"]

@@ -37,8 +37,11 @@ class OperatorExamples(unittest.TestCase):
         combined = self.route('ai-box/bifrost-backend.json')
         port, config, _, launchers = llama_swap.inputs()
         self.assertEqual(set(config['models']), {'qwen4-35b-a3b', 'qwen3.8-27b',
-                                                 'qwen3.8-flash-next', 'inkling-2-mini'})
-        self.assertEqual(len(launchers), 4)
+                                                 'qwen3.8-flash-next', 'inkling-2-mini',
+                                                 'nemochonk-nano-95b-a7b-preview'})
+        self.assertEqual(len(launchers), 5)
+        self.assertIn('nemochonk-nano-95b-a7b-preview', combined['local-chat']['keys'][0]['models'])
+        self.assertNotIn('nemochonk-nano-95b-a7b-preview', combined['local-agent']['keys'][0]['models'])
         self.assertIn('local-stt', combined)
         self.assertNotIn(bifrost.SPEECH_MODEL, config['models'])
         for file, method in [('chat', 'chat_completion'), ('responses', 'responses')]:
@@ -50,6 +53,8 @@ class OperatorExamples(unittest.TestCase):
             self.assertEqual(settings['network_config']['base_url'], f'http://127.0.0.1:{port}')
         swap_only = self.route('routes/swap-only.json')
         self.assertEqual(swap_only, {k: v for k, v in combined.items() if k != 'local-stt'})
+        self.assertEqual(llama_swap.inputs()[1], config)
+        self.route('routes/remote-coding.json')
         self.assertEqual(llama_swap.inputs()[1], config)
 
     def test_alternative_routes_do_not_require_swap(self):
@@ -73,14 +78,22 @@ class OperatorExamples(unittest.TestCase):
         providers = self.route('routes/remote-coding.json')
         self.assertEqual(providers['cuda-coding']['network_config']['base_url'],
                          'http://100.101.102.103:8080')
+        providers = bifrost.configuration(**bifrost.backend_route(), swarm=True)['providers']
         pi = json.loads((EXAMPLES / 'pi/models.json').read_text())['providers']
         self.assertEqual(set(pi), {'ai-box-lan', 'ai-box-tail'})
         for profile in pi.values():
             self.assertTrue(profile['baseUrl'].endswith(':8081/v1'))
             self.assertEqual(profile['apiKey'], '$AI_BOX_BIFROST_KEY')
-            self.assertEqual({m['id'] for m in profile['models']}, {
-                'local-agent/' + name for name in providers['local-agent']['keys'][0]['models']})
+            expected = {'local-agent/' + name for name in providers['local-agent']['keys'][0]['models']}
+            expected.update(['local-chat/nemochonk-nano-95b-a7b-preview', 'local-swarm/nemochonk-swarm'])
+            self.assertEqual({m['id'] for m in profile['models']}, expected)
             for entry in profile['models']:
-                name = entry['id'].split('/')[1]
+                provider, name = entry['id'].split('/')
+                self.assertIn(name, providers[provider]['keys'][0]['models'])
+                if provider != 'local-agent':
+                    self.assertEqual(entry['input'], ['text'])
+                    self.assertEqual(entry['maxTokens'], 2048)
+                    self.assertEqual(entry['contextWindow'], 1048576)
+                    continue
                 source = ROOT / 'workloads/gufo/profiles' / (name + '.json')
                 self.assertEqual(entry['contextWindow'], json.loads(source.read_text())['context'])

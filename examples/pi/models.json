@@ -69,6 +69,29 @@
           ],
           "contextWindow": 262144,
           "maxTokens": 16384
+        },
+        {
+          "id": "local-chat/nemochonk-nano-95b-a7b-preview",
+          "name": "NemoChonk Nano 95B A7B",
+          "reasoning": false,
+          "input": [
+            "text"
+          ],
+          "contextWindow": 1048576,
+          "maxTokens": 2048,
+          "samplingParams": {
+            "reasoning_effort": "none"
+          }
+        },
+        {
+          "id": "local-swarm/nemochonk-swarm",
+          "name": "NemoChonk Swarm (Qwen4 workers)",
+          "reasoning": false,
+          "input": [
+            "text"
+          ],
+          "contextWindow": 1048576,
+          "maxTokens": 2048
         }
       ]
     },
@@ -140,6 +163,29 @@
           ],
           "contextWindow": 262144,
           "maxTokens": 16384
+        },
+        {
+          "id": "local-chat/nemochonk-nano-95b-a7b-preview",
+          "name": "NemoChonk Nano 95B A7B",
+          "reasoning": false,
+          "input": [
+            "text"
+          ],
+          "contextWindow": 1048576,
+          "maxTokens": 2048,
+          "samplingParams": {
+            "reasoning_effort": "none"
+          }
+        },
+        {
+          "id": "local-swarm/nemochonk-swarm",
+          "name": "NemoChonk Swarm (Qwen4 workers)",
+          "reasoning": false,
+          "input": [
+            "text"
+          ],
+          "contextWindow": 1048576,
+          "maxTokens": 2048
         }
       ]
     }

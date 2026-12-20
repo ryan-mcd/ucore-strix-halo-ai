@@ -47,10 +47,13 @@ def engine_command(model, port, profile, image, store):
             '--http-proxy=false', '--no-healthcheck', '--log-driver=k8s-file', '--log-opt=max-size=2mb',
             '--network=container:ai-box-llama-swap',
             '--volume', f'{store / model}:/models:ro,Z', image,
-            'gufo', 'serve', '--host=127.0.0.1', f'--port={port}', '--log-level=warn',
-            'llm', '--model', '/models/' + profile['model'],
+            'gufo', 'serve', '--host=127.0.0.1', f'--port={port}', '--log-level=warn']
+    # Leave room for readiness and diagnostics in addition to the worker streams.
+    if profile['sessions'] > 12:
+        command.extend(['--max-connections', str(profile['sessions'] + 4)])
+    command.extend(['llm', '--model', '/models/' + profile['model'],
             '--served-model-name', model, '--context', str(profile['context']),
-            '--sessions', str(profile['sessions']), f'--cache-ram-bytes={cache}']
+            '--sessions', str(profile['sessions']), f'--cache-ram-bytes={cache}'])
     command.extend(['--speculative', profile.get('speculative', 'off')])
     if 'drafter' in profile:
         command.extend([gufo_profiles.DRAFT_FLAGS[profile['speculative']],

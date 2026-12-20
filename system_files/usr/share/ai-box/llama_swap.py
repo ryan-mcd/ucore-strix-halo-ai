@@ -80,8 +80,8 @@ def render(route, catalog, key):
     if not route.get('providers'):
         raise ValueError('llama-swap requires explicit Bifrost providers')
     ids = {m for provider in route['providers'].values() for m in provider['models']}
-    if (not isinstance(catalog, dict) or catalog.keys() != {'models'}
-            or not isinstance(catalog['models'], dict) or catalog['models'].keys() != ids):
+    if (not isinstance(catalog, dict) or catalog.keys() - {'models', 'coResident'}
+            or not isinstance(catalog.get('models'), dict) or catalog['models'].keys() != ids):
         raise ValueError('llama-swap models must exactly match the Bifrost model lists')
     if FIRST_PORT + len(ids) > 65536 or route['port'] in range(FIRST_PORT, FIRST_PORT + len(ids)):
         raise ValueError('Invalid or conflicting llama-swap engine port range')
@@ -91,11 +91,13 @@ def render(route, catalog, key):
     for port, name in enumerate(sorted(ids), FIRST_PORT):
         spec = catalog['models'][name]
         if (not isinstance(spec, dict) or spec.keys() - {'cmd', 'cmdStop', 'checkEndpoint',
-                                                        'useModelName', 'ttl', 'network'}
+                                                        'useModelName', 'ttl', 'network', 'concurrencyLimit'}
                 or spec.get('network', 'host') not in ('router', 'host')
                 or not isinstance(spec.get('cmd'), str) or '${PORT}' not in spec['cmd']
                 or any(not isinstance(v, str) or not v.strip()
-                       for k, v in spec.items() if k != 'ttl')
+                       for k, v in spec.items() if k not in ('ttl', 'concurrencyLimit'))
+                or type(spec.get('concurrencyLimit', 10)) is not int
+                or spec.get('concurrencyLimit', 10) < 1
                 or not re.fullmatch(r'/[A-Za-z0-9_./-]*', spec.get('checkEndpoint', '/health'))
                 or type(spec.get('ttl', 0)) is not int or spec.get('ttl', 0) < 0):
             raise ValueError(f'Invalid launch settings for {name}')
@@ -113,6 +115,21 @@ def render(route, catalog, key):
         'maxRequestBodyMB': 8, 'captureBuffer': 0, 'metricsMaxInMemory': 1, 'logToStdout': 'none',
         'logLevel': 'warn', 'helpagent': {'disable': True}, 'models': models,
     }
+    if 'coResident' in catalog:
+        pair = catalog['coResident']
+        if (not isinstance(pair, list) or len(pair) != 2 or pair[0] == pair[1]
+                or any(not isinstance(m, str) or m not in ids or
+                       catalog['models'][m].get('network') != 'router' for m in pair)):
+            raise ValueError('coResident requires two distinct private router models')
+        groups = {'pair': dict(members=pair, swap=False, exclusive=True)}
+        others = sorted(ids.difference(pair))
+        if others:
+            groups['solo'] = dict(members=others, swap=True, exclusive=True)
+        config['routing'] = {'router': {'use': 'group', 'settings': {'groups': groups}}}
+        # Enforce the same boundary on the host, independent of the router.
+        first, second = [str(FIRST_PORT + sorted(ids).index(m)) for m in pair]
+        launchers[first]['partner'] = second
+        launchers[second]['partner'] = first
     return config, auth, launchers
 
 

@@ -1,0 +1,186 @@
+#!/usr/bin/python3 -I
+"""Authenticated Chat Completions adapter for the paired swarm."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.client import HTTPException
+import json
+import os
+from pathlib import Path
+import secrets
+import sys
+import threading
+import time
+import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import coordinator
+import swarm
+
+MODEL = 'nemochonk-swarm'
+PORT = 9071
+MAX_OUTPUT = 2048
+
+
+def parse(body):
+    if not isinstance(body, dict) or body.get('model') != MODEL:
+        raise ValueError('Unknown swarm model')
+    stream = body.get('stream', False)
+    limit = body.get('max_completion_tokens', body.get('max_tokens', MAX_OUTPUT))
+    options = body.get('stream_options', {})
+    if options is None:
+        options = {}
+    if (type(stream) is not bool or not isinstance(options, dict) or
+            type(limit) is not int or limit < 1 or body.get('n', 1) != 1):
+        raise ValueError('Expected a single completion with a positive token budget')
+    if body.get('response_format') not in (None, {'type': 'text'}):
+        raise ValueError('Structured response formats are unsupported')
+    messages = coordinator.history(body.get('messages'))
+    return (messages, *coordinator.client_tools(body), min(limit, MAX_OUTPUT), stream,
+            options.get('include_usage') is True)
+
+
+class Server(ThreadingHTTPServer):
+    def __init__(self, port, key, client_key, workers):
+        self.authorization = ('Bearer ' + key).encode()
+        self.client_key = client_key
+        self.workers = workers
+        self.busy = threading.Lock()
+        super().__init__(('127.0.0.1', port), Handler)
+
+    def handle_error(self, request, client_address):
+        # Do not print tracebacks containing request content.
+        print('Swarm connection failed', file=sys.stderr)
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 15
+    streaming = False
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, value):
+        data = json.dumps(value).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def error(self, code, message):
+        payload = dict(error=dict(message=message, code=code,
+                                  type='invalid_request_error' if code < 500 else 'server_error'))
+        if self.streaming:
+            self.event(payload)
+        else:
+            self.reply(code, payload)
+
+    def authorized(self, path):
+        token = self.headers.get('Authorization', '').encode()
+        if not secrets.compare_digest(token, self.server.authorization):
+            self.error(401, 'Invalid backend credential')
+        elif self.path != path:
+            self.error(404, 'Unknown endpoint')
+        else:
+            return True
+        return False
+
+    def do_GET(self):
+        if self.authorized('/v1/models'):
+            self.reply(200, dict(object='list', data=[
+                dict(id=MODEL, object='model', created=0, owned_by='ai-box')]))
+
+    def do_POST(self):
+        if not self.authorized('/v1/chat/completions'):
+            return
+        if not self.server.busy.acquire(blocking=False):
+            return self.error(429, 'Another swarm is running')
+        try:
+            self.handle_chat()
+        finally:
+            self.server.busy.release()
+
+    def handle_chat(self):
+        try:
+            if 'Transfer-Encoding' in self.headers or self.headers.get_content_type() != 'application/json':
+                raise ValueError
+            size = int(self.headers['Content-Length'])
+            if size > swarm.MAX_BODY:
+                return self.error(413, 'Request exceeds the 8 MiB gateway limit')
+            if size <= 0:
+                raise ValueError
+            body = json.loads(self.rfile.read(size))
+        except (TypeError, ValueError, RecursionError):
+            return self.error(400, 'Expected a JSON body with Content-Length')
+        try:
+            request = parse(body)
+            del body
+        except ValueError as exc:
+            return self.error(400, str(exc))
+        try:
+            self.generate(*request)
+        except swarm.TooLarge as exc:
+            self.error(413, str(exc))
+        except TimeoutError:
+            self.error(504, 'Swarm timed out')
+        except (OSError, HTTPException, ValueError, KeyError, TypeError, IndexError, RecursionError):
+            self.error(502, 'Swarm failed to complete the task')
+
+    def event(self, data):
+        self.wfile.write(b'data: ' + json.dumps(data).encode() + b'\n\n')
+
+    def generate(self, messages, tools, choice, parallel, limit, stream, include_usage):
+        base = dict(id='chatcmpl-' + uuid.uuid4().hex, created=int(time.time()), model=MODEL,
+                    object='chat.completion.chunk' if stream else 'chat.completion')
+        deadline = time.monotonic() + 580
+
+        def chunk(delta, reason=None):
+            self.event(dict(base, choices=[dict(index=0, delta=delta, finish_reason=reason)]))
+
+        def begin():
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            if not self.streaming:
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.send_header('Cache-Control', 'no-cache')
+                self.end_headers()
+                self.streaming = True
+                chunk(dict(role='assistant'))
+
+        def emit(text):
+            begin()
+            chunk(dict(content=text))
+
+        message, reason, usage = coordinator.generate(
+            self.server.client_key, messages, tools, choice, parallel,
+            self.server.workers, limit, deadline, emit if stream else None)
+        if stream:
+            begin()
+            for index, call in enumerate(message.get('tool_calls', [])):
+                chunk(dict(tool_calls=[dict(call, index=index)]))
+            chunk({}, reason)
+            if include_usage:
+                self.event(dict(base, choices=[], usage=usage))
+            self.wfile.write(b'data: [DONE]\n\n')
+        else:
+            self.reply(200, dict(base, usage=usage, choices=[
+                dict(index=0, message=message, finish_reason=reason)]))
+
+
+if __name__ == '__main__':
+    if os.geteuid() == 0:
+        sys.exit('Run as the serving account')
+    location = Path.home() / '.config/ai-box'
+    catalog = json.loads((location / 'llama-swap/config.json').read_text())
+    if catalog.get('coResident') != [swarm.NEMO, swarm.QWEN]:
+        sys.exit('Configure the NemoChonk and Qwen4 pair first')
+    keys = []
+    for name in ('swarm-key', 'swarm-client-key'):
+        path = location / 'bifrost' / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
+            sys.exit('Expected private swarm credentials')
+        keys.append(path.read_text().strip())
+    if min(map(len, keys)) < 32 or keys[0] == keys[1]:
+        sys.exit('Invalid swarm credentials')
+    with Server(PORT, *keys, swarm.worker_limit()) as server:
+        server.serve_forever()

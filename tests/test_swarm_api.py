@@ -1,0 +1,349 @@
+"""Exercise the gateway policy, operator install and HTTP adapter without a GPU."""
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+with patch.object(sys, 'path', [str(ROOT / 'workloads/swarm'),
+                               str(ROOT / 'system_files/usr/share/ai-box'), *sys.path]):
+    import api
+    import bifrost
+    import coordinator
+    import install_api
+    import llama_swap
+    import swarm
+
+
+class SwarmRoute(unittest.TestCase):
+    def test_opt_in_preserves_existing_models_and_separates_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)):
+            cfg = bifrost.directory().parent
+            (cfg / 'llama-swap').mkdir(parents=True)
+            route = json.loads((ROOT / 'examples/ai-box/bifrost-backend.json').read_text())
+            catalog = json.loads((ROOT / 'examples/ai-box/llama-swap/config.json').read_text())
+            bifrost.private_write(cfg / 'bifrost-backend.json', json.dumps(route))
+            bifrost.private_write(cfg / 'api-key', 'x' * 48)
+            path = cfg / 'llama-swap/config.json'
+            bifrost.private_write(path, json.dumps(catalog))
+            with self.assertRaises(ValueError):
+                install_api.install(False)
+            catalog['coResident'] = [swarm.NEMO, swarm.QWEN]
+            bifrost.private_write(path, json.dumps(catalog))
+            install_api.install(False)
+            self.assertTrue((Path(tmp) / '.local/share/ai-box/swarm/coordinator.py').is_file())
+            self.assertEqual(bifrost.backend_route(), dict(route, swarm=True))
+            self.assertEqual(json.loads(path.read_text()), catalog)
+            config = json.loads((cfg / 'bifrost/config.json').read_text())
+            self.assertNotIn(api.MODEL, catalog['models'])
+            provider = config['providers']['local-swarm']
+            self.assertEqual(provider['network_config']['base_url'], f'http://127.0.0.1:{api.PORT}')
+            self.assertEqual(provider['keys'][0]['models'], [api.MODEL])
+            self.assertEqual(provider['keys'][0]['value'], 'env.AI_BOX_SWARM_KEY')
+            self.assertEqual(set(provider['custom_provider_config']['allowed_requests']),
+                             {'list_models', 'chat_completion', 'chat_completion_stream'})
+            general, internal, speech = config['governance']['virtual_keys']
+            self.assertIn('local-swarm', [g['provider'] for g in general['provider_configs']])
+            self.assertEqual({g['provider']: g['allowed_models'] for g in internal['provider_configs']},
+                             {'local-chat': [swarm.NEMO], 'local-agent': [swarm.QWEN]})
+            self.assertEqual([g['provider'] for g in speech['provider_configs']], ['local-stt'])
+            files = [cfg / 'bifrost' / name for name in ('swarm-key', 'swarm-client-key', 'client-key')]
+            keys = [p.read_text() for p in files]
+            self.assertEqual(len(set(keys)), 3)
+            for p in files:
+                self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+                self.assertNotIn(p.read_text().strip(), json.dumps(config))
+            install_api.install(False)
+            self.assertEqual(keys, [p.read_text() for p in files])
+            with patch.object(bifrost.os, 'geteuid', return_value=1000), \
+                    patch.object(bifrost.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
+                    patch.object(bifrost.os, 'execve') as launch, patch.object(bifrost.os, 'umask'), \
+                    patch.object(bifrost.os, 'chdir'):
+                bifrost.serve()
+            env = launch.call_args.args[2]
+            self.assertEqual(env['AI_BOX_SWARM_KEY'], keys[0].strip())
+            self.assertEqual(env['AI_BOX_SWARM_CLIENT_KEY'], keys[1].strip())
+
+    def test_reject_bad_routes(self):
+        route = json.loads((ROOT / 'examples/routes/swap-only.json').read_text())
+        providers = route['providers']
+        for kwargs in [dict(swarm=1), dict(swarm=True, port=api.PORT),
+                       dict(swarm=True, providers=None),
+                       dict(swarm=True, providers=dict(providers, **{'local-swarm': providers['local-chat']})),
+                       dict(swarm=True, providers={'local-chat': providers['local-chat']})]:
+            with self.assertRaises(ValueError):
+                bifrost.configuration(**dict(route, **kwargs))
+
+
+def tool(name):
+    return dict(type='function', function=dict(name=name, parameters=dict(type='object')))
+
+
+def call(name, ident='abc', args='{}'):
+    return dict(type='function', id=ident, function=dict(name=name, arguments=args))
+
+
+def delegation(jobs):
+    return call(coordinator.DELEGATE, args=json.dumps(dict(assignments=jobs)))
+
+
+def reply(text=None, calls=None, stream=False):
+    usage = dict(prompt_tokens=7, completion_tokens=2, total_tokens=9)
+    reason = 'tool_calls' if calls else 'stop'
+    msg = dict(role='assistant', content=text)
+    if calls:
+        msg['tool_calls'] = calls
+    if not stream:
+        return io.BytesIO(json.dumps(dict(choices=[dict(message=msg, finish_reason=reason)],
+                                          usage=usage)).encode())
+    deltas = []
+    for i, item in enumerate(calls or []):
+        fn = item['function']
+        deltas.append(dict(tool_calls=[dict(index=i, type='function', id=item['id'],
+                           function=dict(name=fn['name'], arguments=fn['arguments'][:1]))]))
+        deltas.append(dict(tool_calls=[dict(index=i, function=dict(arguments=fn['arguments'][1:]))]))
+    if text:
+        deltas.append(dict(content=text))
+    frames = [dict(choices=[dict(delta=d)]) for d in deltas]
+    frames += [dict(choices=[dict(delta={}, finish_reason=reason)]), dict(choices=[], usage=usage)]
+    return io.BytesIO((''.join('data: ' + json.dumps(f) + '\n\n' for f in frames) +
+                       'data: [DONE]\n\n').encode())
+
+
+class SwarmHTTP(unittest.TestCase):
+    def setUp(self):
+        self.server = SimpleNamespace(authorization=b'Bearer private', client_key='internal',
+                                      busy=threading.Lock(), workers=2)
+        self.body = json.loads((ROOT / 'examples/requests/swarm.json').read_text())
+        self.assertEqual(self.body['model'], 'local-swarm/' + api.MODEL)
+        self.body['model'] = api.MODEL
+
+    def send(self, body=None, key='private'):
+        # Run the actual HTTP parser and writer against a memory-backed socket.
+        data = json.dumps(body).encode() if body else b''
+        method = 'POST /v1/chat/completions' if body else 'GET /v1/models'
+        request = (f'{method} HTTP/1.1\r\nAuthorization: Bearer {key}\r\n'
+                   f'Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n')
+        output = io.BytesIO()
+        sock = Mock()
+        sock.makefile.return_value = io.BytesIO(request.encode() + data)
+        sock.sendall.side_effect = output.write
+        api.Handler(sock, ('127.0.0.1', 1234), self.server)
+        header, payload = output.getvalue().split(b'\r\n\r\n', 1)
+        return int(header.split()[1]), payload
+
+    def test_access_errors_and_limits_before_planning(self):
+        with patch.object(swarm, 'complete') as complete:
+            self.assertEqual(self.send(key='wrong')[0], 401)
+            self.assertEqual(self.send(self.body, key='wrong')[0], 401)
+            self.assertEqual(json.loads(self.send()[1])['data'][0]['id'], api.MODEL)
+            with patch.object(swarm, 'MAX_BODY', 50):
+                self.assertEqual(self.send(self.body)[0], 413)
+            for changes in [dict(model=swarm.PLANNER), dict(stream='yes'), dict(max_tokens=-1),
+                            dict(n=2), dict(tool_choice='required'), dict(messages=[]),
+                            dict(messages=[dict(role='user', content=[dict(type='image_url')])])]:
+                self.assertEqual(self.send(dict(self.body, **changes))[0], 400)
+            with self.server.busy:
+                self.assertEqual(self.send(self.body)[0], 429)
+            complete.assert_not_called()
+            with patch.object(swarm, 'exchange', return_value=reply(calls=[call('unlisted')])):
+                code, payload = self.send(self.body)
+            self.assertEqual(code, 502)
+            self.assertNotIn(b'private', payload)
+            self.assertFalse(self.server.busy.locked())
+
+    def test_large_history_coordinator_keeps_all_sections_and_workers_get_selected_text(self):
+        body = dict(self.body, stream=False, messages=[
+            dict(role='user', content='FIRST ' + 'x' * 1100000),
+            dict(role='assistant', content='OK'),
+            dict(role='user', content='LAST')])
+        chunks = coordinator.sources(coordinator.history(body['messages']))
+        plan = delegation([dict(section=len(chunks), task='read end'), dict(section=1, task='read start')])
+        with patch.object(swarm, 'exchange', side_effect=[reply(calls=[plan]), reply('ok')]) as gateway, \
+                patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as worker:
+            self.assertEqual(self.send(body)[0], 200)
+        first, last = [c.args[1] for c in gateway.call_args_list]
+        self.assertEqual(first['messages'], last['messages'][:3])
+        self.assertIn('FIRST', first['messages'][0]['content'])
+        self.assertIn('LAST', first['messages'][2]['content'])
+        self.assertEqual(first['messages'][0]['content'].count('x'), 1100000)
+        workers = [c.args[2] for c in worker.call_args_list]
+        self.assertCountEqual([('FIRST' in p, 'LAST' in p) for p in workers], [(True, False), (False, True)])
+        self.assertTrue(all(len(p.encode()) + 512 < swarm.WORKER_CONTEXT for p in workers))
+
+    def test_synthesis_only_and_usage(self):
+        for stream in (True, False):
+            plan = delegation([dict(section=1, task='first'), dict(section=1, task='second')])
+            body = dict(self.body, stream=stream, max_completion_tokens=130,
+                        messages=[dict(role='system', content='remember'),
+                                  dict(role='user', content=[dict(type='text', text='last turn')])])
+            replies = [reply(calls=[plan], stream=stream), reply('answer!', stream=stream)]
+            with patch.object(swarm, 'exchange', side_effect=replies) as gateway, \
+                    patch.object(swarm, 'complete', return_value=('private worker', dict(truncated=False))) as worker:
+                code, payload = self.send(body)
+            self.assertEqual(code, 200)
+            self.assertEqual(worker.call_count, 2)
+            for c in worker.call_args_list:
+                self.assertEqual(c.args[:2], ('internal', swarm.WORKER))
+                self.assertNotIn('remember', c.args[2])
+                self.assertNotIn('tools', c.kwargs)
+            for c in gateway.call_args_list:
+                key, req, remaining = c.args
+                self.assertEqual(key, 'internal')
+                self.assertLessEqual(remaining, 580)
+                self.assertEqual(req['model'], swarm.PLANNER)
+                self.assertEqual(req['max_tokens'], 130)
+                self.assertEqual(req['messages'][0], body['messages'][0])
+            self.assertNotIn(b'private', payload)
+            self.assertNotIn(b'ai_box_delegate', payload)
+            if stream:
+                events = payload.decode().strip().split('\n\n')
+                self.assertEqual(events.pop(), 'data: [DONE]')
+                frames = [json.loads(e[6:]) for e in events]
+                self.assertEqual(len({f['id'] for f in frames}), 1)
+                final = frames.pop()
+                self.assertEqual(frames[-1]['choices'][0]['finish_reason'], 'stop')
+                self.assertEqual(''.join(f['choices'][0]['delta'].get('content', '') for f in frames),
+                                 'answer!')
+            else:
+                final = json.loads(payload)
+                self.assertEqual(final['choices'][0]['message']['content'], 'answer!')
+            self.assertEqual(final['usage']['total_tokens'], 9)
+
+    def test_sse_requires_completion_and_filters_reasoning(self):
+        lines = [b'data: {"choices":[{"delta":{"reasoning":"private"}}]}',
+                 b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"length"}]}',
+                 b'data: {"choices":[],"usage":{"completion_tokens":1}}']
+        parts = []
+        with self.assertRaises(ValueError):
+            swarm.read_stream(lines, parts.append)
+        parts.clear()
+        result = swarm.read_stream(lines + [b'data: [DONE]'], parts.append)
+        self.assertEqual(parts, ['ok'])
+        self.assertEqual(result, ('ok', 'length', {'completion_tokens': 1}))
+
+    def test_parallel_client_calls_and_out_of_order_results(self):
+        calls = [call('read', 'first', '{"path":"a"}'), call('read', 'second', '{"path":"b"}')]
+        body = dict(self.body, tools=[tool('read')], stream=False)
+        with patch.object(swarm, 'exchange', side_effect=[reply(calls=calls), reply('answer')]) as gateway, \
+                patch.object(swarm, 'complete') as worker:
+            code, payload = self.send(body)
+            self.assertEqual(code, 200)
+            choice = json.loads(payload)['choices'][0]
+            self.assertEqual(choice['finish_reason'], 'tool_calls')
+            assistant = choice['message']
+            ids = [item['id'] for item in assistant['tool_calls']]
+            self.assertEqual(len(set(ids)), 2)
+            results = [dict(role='tool', tool_call_id=k, content=v) for k, v in zip(ids, ['A', 'B'])]
+            followup = dict(body, messages=[*body['messages'], assistant, *reversed(results)])
+            self.assertEqual(self.send(followup)[0], 200)
+            self.assertEqual(gateway.call_args.args[1]['messages'][-2:], results)
+            worker.assert_not_called()
+
+    def test_streamed_tool_choices_and_direct_turns(self):
+        for choice in ['auto', 'required', {'type': 'function', 'function': {'name': 'read'}}]:
+            body = dict(self.body, tools=[tool('read'), tool('write')], tool_choice=choice)
+            with patch.object(swarm, 'exchange', return_value=reply(
+                    calls=[call('read', args='{"path":"test"}')], stream=True)) as gateway:
+                code, payload = self.send(body)
+                self.assertEqual(code, 200)
+                frames = [json.loads(line[6:]) for line in payload.splitlines() if line.startswith(b'data: {')]
+                item = frames[1]['choices'][0]['delta']['tool_calls'][0]
+                self.assertEqual(item['index'], 0)
+                self.assertEqual(item['function'], dict(name='read', arguments='{"path":"test"}'))
+                self.assertEqual(frames[2]['choices'][0]['finish_reason'], 'tool_calls')
+                self.assertTrue(payload.endswith(b'data: [DONE]\n\n'))
+                offered = gateway.call_args.args[1]['tools']
+                if isinstance(choice, dict):
+                    self.assertEqual(offered, [tool('read')])
+                elif choice == 'required':
+                    self.assertEqual(offered, body['tools'])
+        with patch.object(swarm, 'exchange', return_value=reply('ok')) as gateway:
+            self.assertEqual(self.send(dict(body, stream=False, tool_choice='none'))[0], 200)
+            self.assertNotIn('tools', gateway.call_args.args[1])
+            gateway.assert_called_once()
+
+    def test_reject_bad_client_history_and_tool_definitions(self):
+        request = dict(role='assistant', tool_calls=[call('read')])
+        result = dict(role='tool', tool_call_id='abc', content='answer')
+        with patch.object(swarm, 'exchange') as gateway:
+            for tail in [[request], [result], [request, result, result],
+                         [request, dict(result, tool_call_id='wrong')],
+                         [dict(request, tool_calls=[call('read'), call('read')]), result],
+                         [dict(request, tool_calls=[call(coordinator.DELEGATE)]), result]]:
+                self.assertEqual(self.send(dict(self.body, messages=[*self.body['messages'], *tail]))[0], 400)
+            for options in [dict(tools=[tool('read'), tool('read')]), dict(tools=[tool(coordinator.DELEGATE)]),
+                            dict(tools=[tool('read')], tool_choice=tool('unknown')),
+                            dict(parallel_tool_calls=1), dict(tools=[{}])]:
+                self.assertEqual(self.send(dict(self.body, **options))[0], 400)
+            gateway.assert_not_called()
+
+    def test_model_cannot_bypass_client_choice_or_worker_bounds(self):
+        job = dict(task='review', section=1)
+        with patch.object(swarm, 'complete') as worker:
+            for calls, options in [
+                ([call('read')], dict(tool_choice='none')),
+                ([call('write')], dict(tool_choice=tool('read'))),
+                ([], dict(tool_choice='required')),
+                ([call('read'), call('write', 'two')], dict(parallel_tool_calls=False)),
+                ([call('read', args='not-json')], {}),
+                ([delegation([job]), call('read', 'two')], {}),
+                ([delegation([job, job])], {}),
+                ([delegation([dict(job, section=0)])], {}),
+                ([delegation([dict(job, tools=['read'])])], {}),
+                ([delegation([dict(job, task=str(i)) for i in range(3)])], {})]:
+                with self.subTest(calls=calls, options=options), \
+                        patch.object(swarm, 'exchange', return_value=reply('x', calls)):
+                    body = dict(self.body, tools=[tool('read'), tool('write')], stream=False, **options)
+                    self.assertEqual(self.send(body)[0], 502)
+            worker.assert_not_called()
+
+    def test_adaptive_limits_and_no_redelegation_after_client_write(self):
+        self.assertEqual(coordinator.capacity(21, ['short']), 10)
+        self.assertEqual(coordinator.capacity(3, ['short']), 3)
+        self.assertEqual(coordinator.capacity(10, ['x' * 56000]), 6)
+        plan = delegation([dict(section=1, task='review')])
+        body = dict(self.body, tools=[tool('write')], stream=False)
+        turns = [reply(calls=[plan]), reply(calls=[call('write')]), reply('done'), reply('ok')]
+        with patch.object(swarm, 'exchange', side_effect=turns) as gateway, \
+                patch.object(swarm, 'complete', return_value=('text only', dict(truncated=False))) as worker:
+            _, payload = self.send(body)
+            assistant = json.loads(payload)['choices'][0]['message']
+            ident = assistant['tool_calls'][0]['id']
+            body['messages'] += [assistant, dict(role='tool', content='saved', tool_call_id=ident)]
+            self.assertEqual(self.send(body)[0], 200)
+            self.assertEqual(gateway.call_args.args[1]['tools'], [tool('write')])
+            body['messages'] += [dict(role='user', content='Next task')]
+            self.assertEqual(self.send(body)[0], 200)
+            self.assertIn(coordinator.DELEGATE, str(gateway.call_args.args[1]['tools']))
+            worker.assert_called_once()
+
+    def test_omp_example_and_named_function_fixture(self):
+        profile = (ROOT / 'examples/omp/models.yml').read_text()
+        self.assertIn('api: openai-completions', profile)
+        self.assertIn('apiKey: AI_BOX_BIFROST_KEY', profile)
+        self.assertIn('id: local-swarm/' + api.MODEL, profile)
+        request = json.loads((ROOT / 'examples/requests/swarm-tool.json').read_text())
+        self.assertEqual(request['model'], 'local-swarm/' + api.MODEL)
+        request['model'] = api.MODEL
+        with patch.object(swarm, 'exchange', return_value=reply(
+                calls=[call('lookup', args='{"key":"BLUE"}')])) as exchange:
+            self.assertEqual(self.send(request)[0], 200)
+            self.assertEqual(exchange.call_args.args[1]['tools'], request['tools'])
+            self.assertFalse(exchange.call_args.args[1]['parallel_tool_calls'])
+
+    def test_multiple_fragmented_streamed_calls(self):
+        functions = [call('read', 'a', '{"file":"a"}'), call('read', 'b', '{"file":"b"}')]
+        with patch.object(swarm, 'exchange', return_value=reply(calls=functions, stream=True)):
+            code, data = self.send(dict(self.body, tools=[tool('read')]))
+        self.assertEqual(code, 200)
+        frames = [json.loads(line[6:]) for line in data.splitlines() if line.startswith(b'data: {')]
+        calls = [c for frame in frames for row in frame['choices'] for c in row['delta'].get('tool_calls', [])]
+        self.assertEqual([c['index'] for c in calls], [0, 1])
+        self.assertEqual([c['function'] for c in calls], [c['function'] for c in functions])
+        self.assertNotEqual(calls[0]['id'], calls[1]['id'])

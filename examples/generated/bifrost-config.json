@@ -52,7 +52,8 @@
             "qwen4-35b-a3b",
             "qwen3.8-27b",
             "qwen3.8-flash-next",
-            "inkling-2-mini"
+            "inkling-2-mini",
+            "nemochonk-nano-95b-a7b-preview"
           ],
           "weight": 1
         }
@@ -148,7 +149,8 @@
               "qwen4-35b-a3b",
               "qwen3.8-27b",
               "qwen3.8-flash-next",
-              "inkling-2-mini"
+              "inkling-2-mini",
+              "nemochonk-nano-95b-a7b-preview"
             ],
             "key_ids": [
               "ai-box-backend-local-chat"

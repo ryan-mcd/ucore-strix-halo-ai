@@ -27,6 +27,13 @@
       "network": "router",
       "checkEndpoint": "/ready",
       "ttl": 900
+    },
+    "nemochonk-nano-95b-a7b-preview": {
+      "cmd": "./.local/bin/serve-strata ${PORT}",
+      "cmdStop": "./.local/bin/serve-strata --stop",
+      "network": "router",
+      "checkEndpoint": "/health",
+      "ttl": 900
     }
   }
 }

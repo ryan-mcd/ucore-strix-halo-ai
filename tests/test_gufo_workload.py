@@ -57,6 +57,14 @@ class GenerationBenchmark(unittest.TestCase):
 
 
 class GufoWorkload(unittest.TestCase):
+    def test_large_worker_pool_has_room_for_diagnostics(self):
+        profiles = profiles_module.load(SOURCE)
+        model = 'qwen4-35b-a3b'
+        profile = dict(profiles['models'][model], sessions=21)
+        args = launcher.engine_command(model, 10001, profile, profiles['runtime'], Path('/var/models/llm'))
+        self.assertEqual(args[args.index('--max-connections') + 1], '25')
+        self.assertEqual(args[args.index('--sessions') + 1], '21')
+
     def test_default_memory_limit_is_116_gib_without_extra_swap(self):
         profiles = profiles_module.load(SOURCE)
         model, spec = next(iter(profiles['models'].items()))

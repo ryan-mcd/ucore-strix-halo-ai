@@ -81,6 +81,7 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model', required=True, type=gufo_profiles.model_id)
+    parser.add_argument('--provider', choices=['local-agent', 'local-chat'], default='local-agent')
     parser.add_argument('--requests', type=int, required=True)
     parser.add_argument('--tokens', type=int, default=512)
     args = parser.parse_args()
@@ -89,10 +90,15 @@ def main():
     key = (Path.home() / '.config/ai-box/bifrost/client-key').read_text().strip()
     base = 'http://127.0.0.1:8081'
     path = '/v1/chat/completions'
-    verify.api(base, path, key, verify.chat(args.model, 'Reply with OK.', max_tokens=32))
+    model = args.provider + '/' + args.model
+    warmup = verify.chat(args.model, 'Reply with OK.', max_tokens=32)
+    if args.provider == 'local-chat':
+        warmup['model'] = model
+        warmup.pop('reasoning_budget_tokens')
+    verify.api(base, path, key, warmup)
     result = burst(lambda body: verify.request(base, path, key, body),
-                   'local-agent/' + args.model, args.requests, args.tokens)
-    print(json.dumps(dict(model=args.model, **result), indent=2))
+                   model, args.requests, args.tokens)
+    print(json.dumps(dict(model=args.model, provider=args.provider, **result), indent=2))
 
 
 if __name__ == '__main__':

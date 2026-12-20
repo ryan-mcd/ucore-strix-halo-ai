@@ -1,7 +1,8 @@
 """Run trusted foreground launchers from a private, prevalidated snapshot.
 
 The router can only open a read end of a pre-created pipe. It cannot supply
-commands, arguments or port numbers to the host. Only one engine runs at once.
+commands, arguments or port numbers to the host. Only an explicitly paired
+set of launchers can run together.
 """
 import errno
 import os
@@ -55,6 +56,23 @@ def run_engine(spec, pipe, stopped, env):
                 child.kill()
 
 
+def compatible(port, active, launchers):
+    if not active:
+        return True
+    if len(active) != 1 or port in active:
+        return False
+    other = next(iter(active))
+    return (launchers[port].get('partner') == other and
+            launchers[other].get('partner') == port)
+
+
+def serve_pipe(spec, fd, stopped, env):
+    try:
+        run_engine(spec, fd, stopped, env)
+    finally:
+        os.close(fd)
+
+
 def supervise(directory, launchers, models):
     env = {'HOME': str(Path.home()), 'PATH': '/usr/bin:/usr/sbin', 'AI_BOX_MODELS_DIR': str(models)}
     for name in ('XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'):
@@ -62,19 +80,32 @@ def supervise(directory, launchers, models):
             env[name] = os.environ[name]
     stopped = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
-    while not stopped.is_set():
-        for port, spec in launchers.items():
-            # Nonblocking open succeeds only for a pipe with a waiting reader.
-            try:
-                fd = os.open(directory / port, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-            except OSError as error:
-                if error.errno == errno.ENXIO:
+    active = {}
+    try:
+        while not stopped.is_set():
+            # Keep an engine in the active set through its entire stop command.
+            active = {p: t for p, t in active.items() if t.is_alive()}
+            for port, spec in launchers.items():
+                if not compatible(port, active, launchers):
                     continue
-                raise
-            try:
-                if not stat.S_ISFIFO(os.fstat(fd).st_mode):
-                    raise ValueError('Expected an engine control pipe')
-                run_engine(spec, fd, stopped, env)
-            finally:
-                os.close(fd)
-        stopped.wait(0.25)
+                # Nonblocking open succeeds only for a pipe with a waiting reader.
+                try:
+                    fd = os.open(directory / port, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                except OSError as error:
+                    if error.errno == errno.ENXIO:
+                        continue
+                    raise
+                try:
+                    if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+                        raise ValueError('Expected an engine control pipe')
+                    thread = threading.Thread(target=serve_pipe, args=(spec, fd, stopped, env))
+                    thread.start()
+                except BaseException:
+                    os.close(fd)
+                    raise
+                active[port] = thread
+            stopped.wait(0.25)
+    finally:
+        stopped.set()
+        for thread in active.values():
+            thread.join()

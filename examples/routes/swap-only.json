@@ -6,7 +6,7 @@
       "requests": ["chat_completion", "chat_completion_stream", "responses", "responses_stream"]
     },
     "local-chat": {
-      "models": ["qwen4-35b-a3b", "qwen3.8-27b", "qwen3.8-flash-next", "inkling-2-mini"],
+      "models": ["qwen4-35b-a3b", "qwen3.8-27b", "qwen3.8-flash-next", "inkling-2-mini", "nemochonk-nano-95b-a7b-preview"],
       "requests": ["chat_completion", "chat_completion_stream"]
     }
   }

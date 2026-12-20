@@ -25,6 +25,12 @@
       "cmd": "/usr/bin/cat /etc/ai-box-swap/${PORT}",
       "proxy": "http://127.0.0.1:${PORT}"
     },
+    "nemochonk-nano-95b-a7b-preview": {
+      "checkEndpoint": "/health",
+      "ttl": 900,
+      "cmd": "/usr/bin/cat /etc/ai-box-swap/${PORT}",
+      "proxy": "http://127.0.0.1:${PORT}"
+    },
     "qwen3.8-27b": {
       "checkEndpoint": "/ready",
       "ttl": 900,

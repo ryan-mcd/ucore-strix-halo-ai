@@ -166,6 +166,82 @@ class SharedRouter(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 swap.render(self.route, catalog, 'key')
 
+    def test_pair_is_opt_in_and_excludes_all_other_models(self):
+        self.route['providers']['local-agent']['models'].append('gamma')
+        self.catalog['models']['gamma'] = {'cmd': 'solo ${PORT}'}
+        for name in ('alpha', 'beta'):
+            self.catalog['models'][name]['network'] = 'router'
+        self.catalog['models']['beta']['concurrencyLimit'] = 21
+        self.catalog['coResident'] = ['beta', 'alpha']
+        config, _, launchers = swap.render(self.route, self.catalog, 'key')
+        groups = config['routing']['router']['settings']['groups']
+        self.assertEqual(groups['pair'], dict(members=['beta', 'alpha'], swap=False, exclusive=True))
+        self.assertEqual(groups['solo'], dict(members=['gamma'], swap=True, exclusive=True))
+        self.assertEqual(config['models']['beta']['concurrencyLimit'], 21)
+        first, second, solo = sorted(launchers)
+        self.assertTrue(swap_engines.compatible(first, {second}, launchers))
+        self.assertTrue(swap_engines.compatible(second, {first}, launchers))
+        for slot, active in [(solo, {first}), (first, {solo}), (solo, {first, second}),
+                             (first, {first}), (second, {first, second})]:
+            self.assertFalse(swap_engines.compatible(slot, active, launchers))
+        del launchers[first]['partner']
+        self.assertFalse(swap_engines.compatible(first, {second}, launchers))
+        self.assertFalse(swap_engines.compatible(second, {first}, launchers))
+
+    def test_pair_rejects_invalid_members_and_limits(self):
+        for value in (None, True, 'alpha', [], ['alpha'], ['alpha', 'beta'], ['alpha', 'alpha'],
+                      ['alpha', 1], ['alpha', 'unknown'], ['alpha', 'beta', 'gamma']):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                swap.render(self.route, dict(self.catalog, coResident=value), 'key')
+        for value in (True, 0, -1, 1.5, '21'):
+            self.catalog['models']['alpha']['concurrencyLimit'] = value
+            with self.assertRaises(ValueError):
+                swap.render(self.route, self.catalog, 'key')
+
+    def test_pair_can_start_together_but_solo_waits_for_both_to_stop(self):
+        launchers = {'1': {'partner': '2'}, '2': {'partner': '1'}, '3': {}}
+        started = {p: threading.Event() for p in launchers}
+        release = {p: threading.Event() for p in launchers}
+        handlers = {}
+        readers = {}
+        def cleanup_readers():
+            for fd in readers.values():
+                os.close(fd)
+
+        self.addCleanup(cleanup_readers)
+        for port, spec in launchers.items():
+            spec['port'] = port
+            os.mkfifo(self.home / port)
+            readers[port] = os.open(self.home / port, os.O_RDONLY | os.O_NONBLOCK)
+
+        def run(spec, fd, stopped, env):
+            port = spec['port']
+            os.close(readers.pop(port))
+            started[port].set()
+            release[port].wait(5)
+
+        def on_signal(sig, handler):
+            handlers[sig] = handler
+
+        with patch.object(swap_engines.signal, 'signal', on_signal), \
+                patch.object(swap_engines, 'run_engine', run):
+            thread = threading.Thread(target=swap_engines.supervise,
+                                      args=(self.home, launchers, self.home))
+            thread.start()
+            try:
+                self.assertTrue(started['1'].wait(2))
+                self.assertTrue(started['2'].wait(2))
+                release['1'].set()
+                self.assertFalse(started['3'].wait(0.6))
+                release['2'].set()
+                self.assertTrue(started['3'].wait(2))
+            finally:
+                handlers[swap_engines.signal.SIGTERM]()
+                for event in release.values():
+                    event.set()
+                thread.join(3)
+            self.assertFalse(thread.is_alive())
+
     def test_resident_speech_is_never_a_swap_catalog_requirement(self):
         route = dict(self.route, speech=True)
         rendered, auth, _ = swap.render(route, self.catalog, 'key')

@@ -2,6 +2,10 @@
 
 For the packaged Qwen4, Qwen3.8 27B, Qwen3.8 Flash Next and Inkling profiles, follow the [Gufo workload](../workloads/gufo/README.md). Its installer supplies the foreground launcher and verified model assets, then merges the serving account's routes and catalog.
 
+For NemoChonk Nano, use the [Strata installer](../workloads/strata/README.md). It adds one chat model and leaves existing Gufo entries intact. The examples retain exclusive switching. To allow just NemoChonk and Qwen4 to run together, follow the [swarm setup](../workloads/swarm/README.md).
+
+To expose the pair as a single model, [install the swarm API](../workloads/swarm/README.md#serve-the-swarm-through-bifrost). It adds the top-level `"swarm": true` setting to your existing paired route. Leave the synthetic model out of the llama-swap catalog.
+
 The [ai-box directory](ai-box/) mirrors `~/.config/ai-box/` for the unprivileged serving account. On uCore, `~` may resolve to `/var/home/<account>`. Choose one route for `bifrost-backend.json`.
 
 | Setup | Route file | Additional files |
@@ -20,16 +24,17 @@ The [ai-box directory](ai-box/) mirrors `~/.config/ai-box/` for the unprivileged
 | `local-agent/qwen3.8-flash-next` | Same | llama-swap on 8080 |
 | `local-agent/inkling-2-mini` | Same | llama-swap on 8080 |
 | `local-chat/qwen4-35b-a3b`, `local-chat/qwen3.8-27b`, `local-chat/qwen3.8-flash-next`, `local-chat/inkling-2-mini` | Chat Completions, including streaming | Same catalog and processes on 8080 |
+| `local-chat/nemochonk-nano-95b-a7b-preview` | Text Chat Completions, including streaming | Strata through llama-swap on 8080 |
 | `local-stt/cohere-transcribe-2-nano` | Transcription | Authenticated speech API on 9070, independent of llama-swap |
 
-Bifrost removes the provider prefix before dispatch. Switching from `local-chat/qwen4-35b-a3b` to `local-agent/qwen4-35b-a3b` keeps the same model. Switching to Inkling requests a different engine process. The second provider illustrates an optional reduced set of native operations. Bifrost can translate a Responses request to Chat Completions. Remove `local-chat` if every client uses `local-agent`.
+Bifrost removes the provider prefix before dispatch. Switching from `local-chat/qwen4-35b-a3b` to `local-agent/qwen4-35b-a3b` keeps the same model. Switching to Inkling requests a different engine process. Bifrost can translate a Responses request to Chat Completions. Keep `local-chat` for NemoChonk.
 
-The IDs match the packaged [Gufo profiles](../workloads/gufo/profiles/). The Qwen3.8 27B profile selects the Unsloth UD-Q8_K_XL file. Flash Next uses the four Unsloth UD-Q4_K_XL shards. MiniMax H3 needs a video job API outside the supported routes. The examples leave it out.
+The Qwen and Inkling IDs match the packaged [Gufo profiles](../workloads/gufo/profiles/). The Qwen3.8 27B profile selects the Unsloth UD-Q8_K_XL file. Flash Next uses the four Unsloth UD-Q4_K_XL shards. MiniMax H3 needs a video job API outside the supported routes. The examples leave it out.
 
 ## Configure switching
 
 1. Prepare the [serving account and model storage](../README.md#switch-models-on-demand). Run `ai-box-llama-swap init` as that account. This creates the private directory and backend key without activating a catalog.
-2. Edit a private copy of the catalog. The packaged `./.local/bin/serve-gufo` serves the installed profiles. Remove any uninstalled IDs from both the route and catalog. It receives the catalog ID and assigned port, and reads verified weights under `AI_BOX_MODELS_DIR` (`/var/models`). `ttl` is an example idle timeout in seconds. Substitute your engine command and readiness path. Each model needs the same ID on both sides or an explicit `useModelName` for the engine.
+2. Edit a private copy of the catalog. The packaged `./.local/bin/serve-gufo` serves the installed profiles. Remove any uninstalled IDs from both the route and catalog. Gufo receives the catalog ID and assigned port. The single-model `./.local/bin/serve-strata` receives only the port. Both read verified weights under `AI_BOX_MODELS_DIR` (`/var/models`). `ttl` is an example idle timeout in seconds. Substitute your engine command and readiness path. Each model needs the same ID on both sides or an explicit `useModelName` for the engine.
 3. For `"network": "router"`, join `--network=container:ai-box-llama-swap` and bind the assigned port inside that namespace on 127.0.0.1. Publish no engine ports. Only trusted engines belong here. For a legacy launcher listening on host loopback, omit the field or select `"host"` and require backend authentication. The launcher must handle shutdown and release the GPU. Keep credentials out of commands.
 4. Back up existing private files first. From the repository root on a **fresh** account, the following installs the language route. Replace `$catalog` with the path to your edited copy.
 
@@ -72,10 +77,39 @@ bifrost_request() {
 bifrost_request "$BIFROST_URL/models"
 bifrost_request --json @examples/requests/chat.json "$BIFROST_URL/chat/completions"
 bifrost_request --json @examples/requests/responses.json "$BIFROST_URL/responses"
+# After installing the optional swarm API
+bifrost_request --no-buffer --json @examples/requests/swarm.json "$BIFROST_URL/chat/completions"
 ```
 
 The [chat request](requests/chat.json) selects Inkling and the [Responses request](requests/responses.json) selects Qwen4. See the [recording upload and Home Assistant instructions](../workloads/cohere-npu/README.md#transcribe-a-recording) for the speech-only client key.
 
+
+## Connect Oh My Pi
+
+After [installing the swarm API](../workloads/swarm/README.md#serve-the-swarm-through-bifrost), merge the `ai-box` provider in [models.yml](omp/models.yml) into the client's `~/.omp/agent/models.yml`. Replace `ai-box` in the URL with the appliance's trusted Tailscale name or address. Keep the general Bifrost client key in `AI_BOX_BIFROST_KEY`. The example references the variable by name. Keep the adapter and internal keys on the appliance.
+
+```sh
+export AI_BOX_BIFROST_KEY="$(cat ~/.config/ai-box/bifrost/client-key)"
+omp models ls ai-box
+omp --model ai-box/local-swarm/nemochonk-swarm
+```
+
+Use `ai-box/local-chat/nemochonk-nano-95b-a7b-preview` for direct NemoChonk. The first prefix selects the OMP provider and the second selects the Bifrost route. The [OMP model reference](https://github.com/can1357/oh-my-pi/blob/v19.8.4/docs/models.md) describes custom providers.
+
+### Verify a client tool and delegation
+
+Run this from a disposable directory on the client using OMP 19.8.4. The restricted tool list keeps the test focused on reading the fixture. The client's tool permissions and filesystem isolation determine what it can access. Only use synthetic data for this check.
+
+```sh
+printf '%s\n' 'def average(items):' '    return sum(items) / (len(items) - 1)' > calc.py
+omp --offline --no-session --no-context-files --no-title --no-tools --tools read \
+  --model ai-box/local-swarm/nemochonk-swarm -p \
+  'Read calc.py. Delegate independent analyses of correctness, edge cases and recommended tests to the internal workers. Summarize the findings.'
+```
+
+Look for a local read and a finding about the denominator. The coordinator decides how many workers to use. OMP executes the client tools and sends results back to Bifrost. Only enable tools you intend to grant. Client tools can expose data to the models or change local files. The appliance never runs a client-supplied command.
+
+For a raw API example, submit [swarm-tool.json](requests/swarm-tool.json) to `/v1/chat/completions`. A successful response requests `lookup`. Your client must validate and execute it, append the returned assistant message and a `role: tool` message with the matching `tool_call_id` and text result, then send the updated history with `tool_choice` set to `auto`. See the [tool protocol](../workloads/swarm/README.md#client-tools-and-adaptive-delegation).
 
 ## Connect Pi
 
@@ -89,13 +123,17 @@ pi --list-models ai-box
 pi --provider ai-box-tail --model local-agent/qwen4-35b-a3b
 pi --provider ai-box-tail --model local-agent/qwen3.8-27b
 pi --provider ai-box-lan --model local-agent/inkling-2-mini
+pi --provider ai-box-tail --model local-chat/nemochonk-nano-95b-a7b-preview --no-tools
+pi --provider ai-box-tail --model local-swarm/nemochonk-swarm
 ```
 
-The [Pi model configuration](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/models.md) targets OpenAI Chat Completions. Both providers offer all four models, image input and a 16,384-token client output limit. Flash Next has a 262,144-token context. The other profiles have 65,536 tokens each. Direct LAN HTTP carries the bearer token and prompts in cleartext. Prefer Tailscale for private transport.
+The [Pi model configuration](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/models.md) targets OpenAI Chat Completions. Both providers offer all four Gufo models with image input and a 16,384-token client output limit. Flash Next has a 262,144-token context. The other Gufo profiles have 65,536 tokens each. Direct LAN HTTP carries the bearer token and prompts in cleartext. Prefer Tailscale for private transport.
+
+Both providers also list two optional text models with a 2,048-token output budget. Both entries use NemoChonk’s 1,048,576-token window. The [swarm](../workloads/swarm/README.md#how-context-is-shared) needs room for internal prompts and reports. The 8 MiB gateway body limit and 600-second timeout still apply. Large uncached inputs may time out. Remove entries for models absent from your gateway's `/v1/models`.
 
 ## Add a remote inference machine
 
-The [coding example](routes/remote-coding.json) includes all four local models and a sample `cuda-coding` provider. Merge only the `remotes` object into an existing `~/.config/ai-box/bifrost-backend.json` to preserve the current local and speech routes. A remote-only gateway can omit `port` and `providers`. Remote models never enter the local llama-swap catalog.
+The [coding example](routes/remote-coding.json) includes all five local models and a sample `cuda-coding` provider. Merge only the `remotes` object into an existing `~/.config/ai-box/bifrost-backend.json` to preserve the current local and speech routes. A remote-only gateway can omit `port` and `providers`. Remote models never enter the local llama-swap catalog.
 
 1. Configure an authenticated OpenAI-compatible endpoint on the second machine, for example its own llama-swap. Limit access to the gateway over Tailscale. Use a distinct inference-only key scoped to its models.
 2. Replace the example address, port and model IDs. Each remote uses HTTP at a literal RFC 1918 or Tailscale-range IPv4 address and port 1024–65535. Use a name such as `cuda-coding` with lowercase hyphen-separated segments. The `local` prefix is reserved. Select only operations that the backend supports.

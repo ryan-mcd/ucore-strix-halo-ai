@@ -16,6 +16,10 @@ BINARY = '/usr/libexec/ai-box-bifrost'
 PORT = 8081
 SPEECH_PORT = 9070
 SPEECH_MODEL = 'cohere-transcribe-2-nano'
+SWARM_PORT = 9071
+SWARM_MODEL = 'nemochonk-swarm'
+SWARM_TARGETS = {'local-chat': 'nemochonk-nano-95b-a7b-preview',
+                 'local-agent': 'qwen4-35b-a3b'}
 ENV_FILES = {
     'AI_BOX_BACKEND_KEY': '../api-key',
     'AI_BOX_BIFROST_KEY': 'client-key',
@@ -55,7 +59,8 @@ def backend_route():
         # An existing serving account can keep its previously configured route.
         return {'port': json.loads((root / 'config.json').read_text())['port']}
     route = json.loads(config, object_pairs_hook=unique_fields)
-    if (not isinstance(route, dict) or route.keys() - {'port', 'providers', 'speech', 'remotes'} or
+    if (not isinstance(route, dict) or route.keys() - {'port', 'providers', 'speech', 'remotes', 'swarm'} or
+            type(route.get('swarm', False)) is not bool or
             type(route.get('speech', False)) is not bool or
             ('port' not in route and ('providers' in route or not (route.get('speech') or route.get('remotes')))) or
             ('remotes' in route and (not isinstance(route['remotes'], dict) or not route['remotes'])) or
@@ -140,7 +145,9 @@ def provider_config(port, providers, credential='env.AI_BOX_BACKEND_KEY', *, rem
     return routes, grants
 
 
-def configuration(port=None, providers=None, speech=False, remotes=None):
+def configuration(port=None, providers=None, speech=False, remotes=None, swarm=False):
+    if type(swarm) is not bool:
+        raise ValueError('swarm must be a boolean')
     if type(speech) is not bool:
         raise ValueError('speech must be a boolean')
     if (speech or remotes) and port is None and providers is None:
@@ -160,6 +167,30 @@ def configuration(port=None, providers=None, speech=False, remotes=None):
         'value': 'env.AI_BOX_BIFROST_KEY', 'is_active': True,
         'disable_content_logging': True, 'provider_configs': grants,
     }]
+    if swarm:
+        if port == SWARM_PORT or 'local-swarm' in routes:
+            raise ValueError('Swarm reserves provider local-swarm and loopback port 9071')
+        # The orchestrator can call only its two models, never itself or a remote.
+        internal = []
+        for name, model in SWARM_TARGETS.items():
+            policy = (providers or {}).get(name, {})
+            if (model not in policy.get('models', []) or
+                    'chat_completion' not in policy.get('requests', []) or
+                    (name == 'local-chat' and 'chat_completion_stream' not in policy['requests'])):
+                raise ValueError(f'Missing swarm chat route for {name}/{model}')
+            grant = next(g for g in grants if g['provider'] == name)
+            internal.append(dict(grant, allowed_models=[model]))
+        clients.append({
+            'id': 'ai-box-swarm-client', 'name': 'swarm-internal',
+            'value': 'env.AI_BOX_SWARM_CLIENT_KEY', 'is_active': True,
+            'disable_content_logging': True, 'provider_configs': internal,
+        })
+        api, access = provider_config(SWARM_PORT, {
+            'local-swarm': {'models': [SWARM_MODEL],
+                            'requests': ['chat_completion', 'chat_completion_stream']}},
+            credential='env.AI_BOX_SWARM_KEY')
+        routes.update(api)
+        grants.extend(access)
     if speech:
         if port == SPEECH_PORT or 'local-stt' in routes:
             raise ValueError('Speech reserves provider local-stt and loopback port 9070')
@@ -219,8 +250,8 @@ def private_write(path, value):
         Path(name).unlink(missing_ok=True)
 
 
-def install(port=None, providers=None, speech=False, remotes=None):
-    config = configuration(port, providers, speech, remotes)
+def install(port=None, providers=None, speech=False, remotes=None, swarm=False):
+    config = configuration(port, providers, speech, remotes, swarm)
     root = directory()
     if root.is_symlink() or root.parent.is_symlink():
         raise ValueError('Bifrost private directories must not be symlinks')
@@ -231,6 +262,9 @@ def install(port=None, providers=None, speech=False, remotes=None):
     if speech:
         credentials.append(('speech-key', '', 48))
         credentials.append(('speech-client-key', 'sk-bf-', 48))
+    if swarm:
+        credentials.append(('swarm-key', '', 48))
+        credentials.append(('swarm-client-key', 'sk-bf-', 48))
     for filename, prefix, length in credentials:
         path = root / filename
         if path.is_symlink():
@@ -270,6 +304,9 @@ def serve():
     if route.get('speech'):
         files['AI_BOX_SPEECH_KEY'] = 'speech-key'
         files['AI_BOX_SPEECH_CLIENT_KEY'] = 'speech-client-key'
+    if route.get('swarm'):
+        files['AI_BOX_SWARM_KEY'] = 'swarm-key'
+        files['AI_BOX_SWARM_CLIENT_KEY'] = 'swarm-client-key'
     for name, relative in files.items():
         path = root / relative
         if path.is_symlink() or not path.is_file():
