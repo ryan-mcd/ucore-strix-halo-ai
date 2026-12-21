@@ -1,4 +1,5 @@
 """Rootless Muse worker selection and container contract, without hardware."""
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -10,7 +11,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 HERE = ROOT / 'workloads/libosmos'
 with patch.object(sys, 'path', [str(ROOT / 'system_files/usr/share/ai-box'), *sys.path]):
-    from workloads.libosmos import install
+    from workloads.libosmos import install, inventory, sources
 
 server = install.server
 IMAGE = 'a' * 64
@@ -76,6 +77,70 @@ class Libosmos(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     server.selected_command(10005, 4)
 
+    def test_installer_resolves_signed_release_to_local_id(self):
+        self.assertRegex(install.IMAGE, r'^ghcr\.io/ryan-mcd/ucore-strix-halo-ai-libosmos@sha256:[a-f0-9]{64}$')
+        digest = install.IMAGE.split('@')[1]
+        with patch.object(subprocess, 'run') as run, patch.object(subprocess, 'check_output') as inspect:
+            inspect.return_value = f'{digest} {IMAGE}\n'
+            self.assertEqual(install.pull_image(), IMAGE)
+            run.assert_called_once_with([server.PODMAN, 'pull', '--policy=missing', install.IMAGE], check=True)
+            self.assertEqual(inspect.call_args.args[0][-1], install.IMAGE)
+            for reply in (f'sha256:{"0"*64} {IMAGE}', f'{digest} latest', ''):
+                inspect.return_value = reply
+                with self.assertRaises(ValueError):
+                    install.pull_image()
+
+    def test_no_local_fallback_or_mutable_release(self):
+        with patch.object(subprocess, 'run') as run, patch.object(subprocess, 'check_output') as inspect:
+            with patch.object(install, 'IMAGE', 'ghcr.io/ryan-mcd/ucore-strix-halo-ai-libosmos:latest'):
+                with self.assertRaises(ValueError):
+                    install.pull_image()
+            run.assert_not_called()
+            run.side_effect = subprocess.CalledProcessError(125, 'pull')
+            with self.assertRaises(subprocess.CalledProcessError):
+                install.pull_image()
+            inspect.assert_not_called()
+
+    def test_failed_upgrade_preserves_existing_launcher_and_selector(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            selector = home / 'libosmos/image-id'
+            launcher = home / '.local/bin/serve-muse'
+            catalog = home / '.config/ai-box/llama-swap/config.json'
+            profile = dict(cmd='./.local/bin/serve-muse --worker-slots 4 ${PORT}',
+                           network='router', concurrencyLimit=4)
+            for file, content in [(selector, 'b' * 64), (launcher, 'original'),
+                                  (catalog, json.dumps({'models': {server.WORKER: profile}}))]:
+                file.parent.mkdir(parents=True)
+                install.bifrost.private_write(file, content)
+            with (patch.object(Path, 'home', return_value=home),
+                  patch.object(server, 'OSMOS_ID', selector),
+                  patch.object(server, 'OSMOS_STORE', home / 'models/muse'),
+                  patch.object(install.download, 'verified', return_value=True),
+                  patch.object(install, 'idle') as idle,
+                  patch.object(install, 'pull_image') as pull,
+                  patch.object(install, 'check_image') as check):
+                pull.side_effect = ValueError('bad digest')
+                with self.assertRaisesRegex(ValueError, 'bad digest'):
+                    install.install(False)
+                check.assert_not_called()
+                pull.side_effect = None
+                pull.return_value = IMAGE
+                check.side_effect = ValueError('tokenizer failed')
+                with self.assertRaisesRegex(ValueError, 'tokenizer failed'):
+                    install.install(False)
+                check.side_effect = None
+                idle.side_effect = [None, None, ValueError('worker started')]
+                with self.assertRaisesRegex(ValueError, 'worker started'):
+                    install.install(False)
+                self.assertEqual(selector.read_text(), 'b' * 64)
+                self.assertEqual(launcher.read_text(), 'original')
+                idle.side_effect = None
+                install.install(False)
+                self.assertEqual(selector.read_text().strip(), IMAGE)
+                self.assertEqual((selector.parent / 'previous-launcher').read_text(), 'original')
+                self.assertEqual(launcher.stat().st_mode & 0o777, 0o700)
+
     def test_offline_check_has_no_devices_or_router(self):
         with patch.object(subprocess, 'run') as run:
             install.check_image(IMAGE)
@@ -97,6 +162,45 @@ class Libosmos(unittest.TestCase):
                 run.return_value.returncode = 1
                 install.install(True)
                 self.assertFalse(server.OSMOS_ID.exists())
+
+    def test_locked_sources_match_the_reviewed_runtime(self):
+        entries = json.loads((HERE / 'sources.json').read_text())
+        for name, item in entries.items():
+            self.assertEqual(Path(name).name, name)
+            self.assertTrue(item['url'].startswith('https://'))
+            self.assertRegex(item['sha256'], '^[0-9a-f]{64}$')
+        for prefix in ('gcc-14_', 'glibc_'):
+            for pattern in ('.orig.tar.', '.debian.tar.', '.dsc'):
+                self.assertTrue(any(k.startswith(prefix) and pattern in k for k in entries))
+        for prefix in ('TheRock-', 'llvm-LICENSE', 'clang-LICENSE', 'shared_kpack_LICENSE',
+                       'elfutils-', 'numactl-', 'libdrm-', 'xz-', 'zstd-', 'bzip2-', 'zlib-'):
+            self.assertTrue(any(k.startswith(prefix) for k in entries))
+
+    def test_corrupt_source_cache_fails_before_build(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(sources, 'CACHE', Path(d)):
+            archive = Path(d) / 'library.tar.gz'
+            archive.write_bytes(b'example')
+            lock = {archive.name: {'sha256': hashlib.sha256(b'example').hexdigest()}}
+            sources.fetch(lock)
+            archive.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'Wrong SHA-256'):
+                sources.fetch(lock)
+
+    def test_unreviewed_library_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            directory = Path(d)
+            (directory / 'ROCm').mkdir()
+            for name in ('LICENSE', 'libevt', 'stb', 'ROCm/NOTICES.txt', 'NOTICE'):
+                (directory / name).write_text('test')
+            (directory / 'ubuntu-packages').touch()
+            (directory / 'sources.json').write_bytes((HERE / 'sources.json').read_bytes())
+            sums = directory / 'SHA256SUMS'
+            sums.write_text('0' * 64 + '  lib/unknown.so.1\n')
+            with self.assertRaisesRegex(KeyError, 'unknown.so'):
+                inventory.inventory(directory)
+            sums.write_text('')
+            with self.assertRaisesRegex(ValueError, 'Missing runtime libraries'):
+                inventory.inventory(directory)
 
     def test_only_reusable_publisher_can_sign_and_push(self):
         workflow = (ROOT / '.github/workflows/build-libosmos.yml').read_text()

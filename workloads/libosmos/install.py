@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -14,6 +15,20 @@ import bifrost
 import download
 import llama_swap
 import serve_muse as server
+
+IMAGE = 'ghcr.io/ryan-mcd/ucore-strix-halo-ai-libosmos@sha256:13024dfe09c376f46df25168e2103f386b696f8622425c8264aa5ba1fba73c89'
+
+
+def pull_image():
+    if not re.fullmatch(r'ghcr\.io/ryan-mcd/ucore-strix-halo-ai-libosmos@sha256:[0-9a-f]{64}', IMAGE):
+        raise ValueError('Expected a pinned libosmos release')
+    subprocess.run([server.PODMAN, 'pull', '--policy=missing', IMAGE], check=True)
+    result = subprocess.check_output([server.PODMAN, 'image', 'inspect',
+                                      '--format={{.Digest}} {{.Id}}', IMAGE], text=True)
+    digest, image = result.split()
+    if digest != IMAGE.split('@')[1] or not re.fullmatch('[0-9a-f]{64}', image):
+        raise ValueError('Unexpected libosmos manifest digest or image ID')
+    return image
 
 
 def idle():
@@ -51,10 +66,10 @@ def install(restore):
     for spec in json.loads((HERE / 'assets.json').read_text()):
         if not download.verified(server.OSMOS_STORE / spec['path'], spec):
             raise ValueError('Run workloads/libosmos/download_models.py to verify the Muse files')
-    image = subprocess.check_output([server.PODMAN, 'image', 'inspect', '--format={{.Id}}',
-                                     'localhost/ai-box-libosmos:0.34.3'], text=True).strip()
+    image = pull_image()
     idle()
     check_image(image)
+    idle()
     source = (HERE.parent / 'muse/serve_muse.py').read_text()
     if source != previous:
         backup = selector.parent / 'previous-launcher'
@@ -77,4 +92,7 @@ if __name__ == '__main__':
     if os.geteuid() == 0:
         parser.error('Run as the serving account')
     os.umask(0o077)
-    install(args.restore)
+    try:
+        install(args.restore)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        sys.exit(f'libosmos installation failed: {error}')

@@ -4,20 +4,19 @@ This opt-in serves `muse-glimmer-1.5-30b-worker` from one gfx1151 HIP engine. Th
 
 The launcher also sets `--ctx 262144 --kv-tokens 1048576` so the four-worker limit is explicit even with an earlier 0.34.3 image. The [swarm budget and deadlines](../swarm/README.md#how-context-is-shared) depend on the active selector and installed slot count.
 
-## Build and select
+## Install and select
 
 Start with the [four-worker swarm](../swarm/README.md#add-muse-glimmer-workers). Run from this checkout as the serving account. Schedule a quiet period, let the worker expire, and leave NemoChonk loaded. For upgrades, update the host Bifrost helper, the swarm CLI and the API adapter as described in the swarm setup. Restarting the gateway interrupts requests. The two Meta downloads need about 17.6 GB plus temporary range files. Keep the existing Unsloth files for direct chat and rollback.
 
 ```sh
 umask 077
-workloads/libosmos/build.sh
 python3 -I workloads/libosmos/download_models.py
 python3 -I workloads/libosmos/install.py
 python3 -I workloads/swarm/benchmark.py --engine muse --workers 4 --tokens 256
 python3 -I workloads/swarm/io_report.py
 ```
 
-[Installation](install.py) verifies both files against [the pinned manifest](assets.json), checks the four-worker catalog and runs the tokenizer check without a network or GPU. It backs up a changed launcher under `~/.local/share/ai-box/libosmos/` and records the immutable local image ID there. On this release the Unsloth target passes the tokenizer check but GPU startup fails on missing RoPE metadata. Test a real request after every update.
+[Installation](install.py) verifies both files against [the pinned manifest](assets.json), checks the four-worker catalog and runs the tokenizer check without a network or GPU. It pulls the GHCR manifest pinned in `IMAGE` if absent and checks its digest before using it. If the package is private, authenticate to GHCR as the serving account with read access before installing. A failed pull or check leaves the existing selection in place. It backs up a changed launcher under `~/.local/share/ai-box/libosmos/` and records the immutable local image ID there. On this release the Unsloth target passes the tokenizer check but GPU startup fails on missing RoPE metadata. Test a real request after every update.
 
 To revert, wait for the worker to unload and run `python3 -I workloads/libosmos/install.py --restore`. This removes the selector. The next four-worker request starts llama.cpp. No gateway restart, route edit, Pi model entry or OS image update is required.
 
@@ -38,10 +37,29 @@ systemd-run --user --wait --pipe --collect -p LimitMEMLOCK=infinity -p LimitCORE
 
 It checks four distinct recall answers, per-request token counts, elapsed time, GPU memory samples, engine process writes, cgroup swap and coordinator PID. See the [appliance measurements](../../../ucore-strix-halo-ai-docs/knowledge/runtimes/muse-glimmer.md#four-worker-libosmos-comparison). This is a capacity check. Use the earlier streaming benchmark for API latency and throughput.
 
-## Build and distribution boundary
+## Release and redistribution
 
-The [workflow](../../.github/workflows/build-libosmos.yml) and local build use the same recipe. The pinned Ubuntu 24.04 ROCm SDK image supplies the compiler. The offline build verifies the [v0.34.3 archive](https://github.com/mrsirg97-rgb/libosmos/releases/tag/v0.34.3) before extraction. The final image starts from scratch with two executables, their dynamic libraries, private-loopback configuration and notices. No upstream installer, downloads at startup, shell, credentials, model files, vision projector or GPU access in CI. CI tests both executables and uploads the notices and a CycloneDX inventory. The build job has read-only repository access. [The initial CI build](https://github.com/ryan-mcd/ucore-strix-halo-ai/actions/runs/50701186955) passed without GPU access. It does not push a registry image.
+The [workflow](../../.github/workflows/build-libosmos.yml) runs the same [build](build.sh) as a local developer. It downloads the [libosmos v0.34.3 archive](https://github.com/mrsirg97-rgb/libosmos/releases/tag/v0.34.3) and [locked source and notice files](sources.json). Compilation and packaging use the digest-pinned Ubuntu 24.04 ROCm SDK without network access. The final scratch image includes two executables, their dynamic libraries, loopback configuration, notices, a CycloneDX file inventory and source archives. Model weights, the drafter, credentials and the SDK toolchain stay out of the runtime. Obtain [Meta's files](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/tree/916bf4e6737f6e99751310a7d4c569f21da516aa) separately.
 
-The [notice bundle](runtime.sh) retains the libosmos, libevt and stb notices, SDK documentation, Ubuntu copyrights, source package versions, common licenses and file hashes. Keep the full bundle with local builds. Review the exact dependency licenses and arrange any required corresponding source before distributing binaries. The generated inventory records file hashes and known components. It is neither an exhaustive license scan nor clearance for redistribution. The operator obtains [Meta's model files](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/tree/916bf4e6737f6e99751310a7d4c569f21da516aa) separately.
+On trusted default-branch releases the [shared publisher](../../.github/workflows/publish.yml) signs and verifies the manifest with Cosign before promoting `latest`, `latest-YYYYMMDD` and `sha-<commit>` in `ghcr.io/ryan-mcd/ucore-strix-halo-ai-libosmos`. A separate job pulls by digest and runs both binaries without a GPU or weights. After checking that job and the publication summary, update the digest in [install.py](install.py) in a separate commit. The installer trusts the reviewed pin. It does not fetch a signing key or run Cosign locally. Starting the worker uses the selected local ID with `--pull=never`. Running `workloads/libosmos/build.sh` for development leaves that selection unchanged.
+
+For an independent check before installation, use Cosign and a trusted copy of the [project public key](../../../ucore-strix-halo-ai-docs/cosign.pub). From the implementation checkout with the documentation checkout alongside it, run the following.
+
+```sh
+image=$(sed -n "s/^IMAGE = '\(.*\)'$/\1/p" workloads/libosmos/install.py)
+cosign verify --key ../ucore-strix-halo-ai-docs/cosign.pub "$image"
+```
+
+Inspect the installed image without starting it. Run as the serving account in a fresh directory.
+
+```sh
+id=$(cat "$HOME/.local/share/ai-box/libosmos/image-id")
+container=$(podman create --pull=never --network=none "$id")
+podman cp "$container:/usr/share/licenses" ./licenses
+podman cp "$container:/usr/share/sources" ./sources
+podman rm "$container"
+```
+
+Keep both directories with redistributed binaries. [NOTICE](NOTICE) describes library replacement, the Ubuntu source packages, AMD's build recipes and patches, and the license files. Review these against the actual link dependencies whenever changing the SDK or runtime. The inventory records known components and hashes. It cannot establish legal clearance.
 
 The [launcher](../muse/serve_muse.py) uses rootless Podman, an unprivileged UID, dropped capabilities, no new privileges, default seccomp, the ROCm SELinux type, only KFD and the render node, read-only root and model mounts, ephemeral temp space, disabled persistent slots, core dumps and container logs, and zero cgroup swap. The HTTP interface listens only inside llama-swap’s network on loopback. Authenticated Bifrost and llama-swap remain the access boundary. The coordinator and worker share that namespace and can reach each other. Do not publish the private worker API.
