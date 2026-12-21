@@ -80,7 +80,8 @@ def render(route, catalog, key):
     if not route.get('providers'):
         raise ValueError('llama-swap requires explicit Bifrost providers')
     ids = {m for provider in route['providers'].values() for m in provider['models']}
-    if (not isinstance(catalog, dict) or catalog.keys() - {'models', 'coResident'}
+    if (not isinstance(catalog, dict) or catalog.keys() - {'models', 'coResident', 'alternateWorker'}
+            or ('alternateWorker' in catalog and 'coResident' not in catalog)
             or not isinstance(catalog.get('models'), dict) or catalog['models'].keys() != ids):
         raise ValueError('llama-swap models must exactly match the Bifrost model lists')
     if FIRST_PORT + len(ids) > 65536 or route['port'] in range(FIRST_PORT, FIRST_PORT + len(ids)):
@@ -130,6 +131,19 @@ def render(route, catalog, key):
         first, second = [str(FIRST_PORT + sorted(ids).index(m)) for m in pair]
         launchers[first]['partner'] = second
         launchers[second]['partner'] = first
+        if 'alternateWorker' in catalog:
+            worker = catalog['alternateWorker']
+            if (not isinstance(worker, str) or worker not in others
+                    or catalog['models'][worker].get('network') != 'router'):
+                raise ValueError('Expected a distinct private alternate worker')
+            # Matrix vars keep model IDs out of the expression syntax. Models
+            # outside these two sets are exclusive, including direct profiles.
+            matrix = {'vars': dict(lead=pair[0], primary=pair[1], alternate=worker),
+                      'sets': {'workers': 'lead & (primary | alternate)'}}
+            config['routing']['router'] = dict(use='matrix', settings=dict(matrix=matrix))
+            third = str(FIRST_PORT + sorted(ids).index(worker))
+            launchers[first]['alternate'] = third
+            launchers[third]['partner'] = first
     return config, auth, launchers
 
 

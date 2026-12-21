@@ -1,0 +1,17 @@
+FROM docker.io/kyuz0/vllm-therock-gfx1151@sha256:52632356c12c5386a1511fc4b02f17974c9b030c62abf0571583d3edb6adc8c7 AS build
+WORKDIR /src
+COPY osmos.tar.gz .
+RUN echo '14a180b134c383421563041feb22cd36f5183237491d3b64a3b4b28794f87f04  osmos.tar.gz' | sha256sum -c - && \
+    tar -xzf osmos.tar.gz --strip-components=1 --no-same-owner
+RUN export ROCM_PATH="$ROCM_DEVEL_PATH" HIP_PATH="$ROCM_DEVEL_PATH" HIP_PLATFORM=amd && \
+    export PATH="$ROCM_PATH/llvm/bin:$ROCM_PATH/bin:$PATH" LD_LIBRARY_PATH="$ROCM_PATH/lib:$LD_LIBRARY_PATH" && \
+    make -s -j4 ROCM="$ROCM_PATH" HIP_ARCH=gfx1151 bin/osmos-serve bin/osmos-api
+COPY runtime.sh osmos.json NOTICE ./
+RUN bash runtime.sh
+
+FROM scratch
+COPY --from=build /rootfs/ /
+ENV LD_LIBRARY_PATH=/lib HOME=/tmp
+USER 1000:1000
+WORKDIR /tmp
+ENTRYPOINT ["/bin/osmos-api", "--config", "/etc/osmos.json", "--engine", "/bin/osmos-serve", "--host", "127.0.0.1"]

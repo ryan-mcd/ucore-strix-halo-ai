@@ -56,7 +56,7 @@ def summarize(rows):
                 sessions=sessions)
 
 
-def burst(request, model, count, tokens):
+def burst(request, model, count, tokens, reasoning_effort='none'):
     barrier = threading.Barrier(count, timeout=30)
 
     def generate(index):
@@ -64,7 +64,7 @@ def burst(request, model, count, tokens):
             f'Batch {index:04d}. Write a numbered catalog of 250 different kitchen items. '
             'Give a one-sentence description for every item. Start immediately.'))],
             stream=True, stream_options={'include_usage': True}, max_tokens=tokens,
-            temperature=0, reasoning_effort='none')
+            temperature=0, reasoning_effort=reasoning_effort)
         barrier.wait()
         start = time.monotonic()
         with request(body) as stream:
@@ -84,6 +84,8 @@ def main():
     parser.add_argument('--provider', choices=['local-agent', 'local-chat'], default='local-agent')
     parser.add_argument('--requests', type=int, required=True)
     parser.add_argument('--tokens', type=int, default=512)
+    parser.add_argument('--reasoning-effort', default='none',
+                        choices=['none', 'low', 'medium', 'high', 'xhigh'])
     args = parser.parse_args()
     if not 1 <= args.requests <= 10 or not 2 <= args.tokens <= 16384:
         parser.error('Use 1 to 10 requests and 2 to 16384 tokens')
@@ -91,14 +93,16 @@ def main():
     base = 'http://127.0.0.1:8081'
     path = '/v1/chat/completions'
     model = args.provider + '/' + args.model
-    warmup = verify.chat(args.model, 'Reply with OK.', max_tokens=32)
+    warmup = verify.chat(args.model, 'Reply with OK.', max_tokens=32,
+                         reasoning_effort=args.reasoning_effort)
     if args.provider == 'local-chat':
         warmup['model'] = model
         warmup.pop('reasoning_budget_tokens')
     verify.api(base, path, key, warmup)
     result = burst(lambda body: verify.request(base, path, key, body),
-                   model, args.requests, args.tokens)
-    print(json.dumps(dict(model=args.model, provider=args.provider, **result), indent=2))
+                   model, args.requests, args.tokens, args.reasoning_effort)
+    print(json.dumps(dict(model=args.model, provider=args.provider,
+                          reasoning_effort=args.reasoning_effort, **result), indent=2))
 
 
 if __name__ == '__main__':

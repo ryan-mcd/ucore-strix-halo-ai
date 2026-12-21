@@ -18,7 +18,7 @@ def install(activate):
     import bifrost
     import llama_swap
 
-    if not hasattr(bifrost, 'SWARM_MODEL'):
+    if getattr(bifrost, 'SWARM_WORKER', None) != swarm.WORKER_ID:
         raise ValueError('Boot an image with Bifrost swarm routing support before installing')
     cfg = bifrost.directory().parent
     path = cfg / 'bifrost-backend.json'
@@ -26,8 +26,10 @@ def install(activate):
     route['swarm'] = True
     catalog = json.loads(llama_swap.private_read(cfg / 'llama-swap/config.json'),
                          object_pairs_hook=bifrost.unique_fields)
-    if catalog.get('coResident') != [swarm.NEMO, swarm.QWEN]:
+    if catalog.get('coResident') != [swarm.NEMO, swarm.WORKER_ID]:
         raise ValueError('Run workloads/swarm/configure.py first')
+    if bool(swarm.muse_limit(catalog)) != (swarm.MUSE_ID in route['providers']['local-chat']['models']):
+        raise ValueError('Run workloads/swarm/configure.py --muse-slots 4 to align the Muse routes')
     llama_swap.render(route, catalog, llama_swap.backend_key(cfg / 'api-key'))
     dest = Path.home() / '.local/share/ai-box/swarm'
     unit = Path.home() / '.config/systemd/user/ai-box-swarm.service'

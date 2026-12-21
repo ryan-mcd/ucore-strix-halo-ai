@@ -1,6 +1,6 @@
 # Gufo models through llama-swap
 
-This operator-managed workload runs Gufo behind the image's llama-swap Quadlet and Bifrost gateway. All four profiles use DFlash2 speculative decoding and vision. Flash Next explicitly requests its native 262,144-token context. The other profiles request 65,536 tokens per session.
+This operator-managed workload runs Gufo behind the image's llama-swap Quadlet and Bifrost gateway. All four profiles use DFlash2 speculative decoding and vision. All request native context per session. Qwen4 and Inkling each use two 1,048,576-token slots. Qwen3.8 27B uses four 262,144-token slots and Flash Next uses two 262,144-token slots. See [native context verification](../../../ucore-strix-halo-ai-docs/knowledge/operations/gufo.md#native-context-verification) for the limits of the measurements.
 
 | Bifrost model | Unsloth quantization | Model profile |
 | --- | --- | --- |
@@ -57,7 +57,7 @@ On the 116 GiB GTT appliance, seven short generations overlapped. Eight sessions
 
 ## Add a profile
 
-Add `profiles/MODEL_ID.json` to the workload directory. The filename supplies the public ID. Use an ASCII letter or digit first, then letters, digits, underscores, dots or hyphens, up to 128 characters. Copy a nearby profile and replace its settings and asset pins. Follow the [Gufo model guide](https://gufo.blog/docs/0.42.0/models/qwen3.8-27b) for supported quantizations and draft combinations.
+Add `profiles/MODEL_ID.json` to the workload directory. The filename supplies the public ID. Reserve `qwen4-35b-a3b-worker` for the [swarm](../swarm/README.md). Use an ASCII letter or digit first, then letters, digits, underscores, dots or hyphens, up to 128 characters. Copy a nearby profile and replace its settings and asset pins. Follow the [Gufo model guide](https://gufo.blog/docs/0.42.0/models/qwen3.8-27b) for supported quantizations and draft combinations.
 
 - `model` names a pinned GGUF path relative to this model's directory. Use the first shard for split weights. List **every** shard, drafter and projector under `files` with `path`, `repo`, full commit `revision`, byte `size` and `sha256`. Use plain relative paths without traversal or symlinks.
 - Set `context` in tokens per session and `sessions` to the number Gufo should allocate. Optional `ttl` defaults to 900 seconds, `memory_gib` to 116 and `cache_ram_bytes` to 4294967296. Check GPU memory separately.
@@ -70,13 +70,13 @@ The installer builds a private `~/.local/share/ai-box/gufo/profiles.json` snapsh
 
 Activation stops and moves an existing `ai-box-llama.container` into the private backup directory. This retires the earlier managed inference service so it cannot restart at boot and compete for the GPU. Its model files and credentials remain available for rollback.
 
-llama-swap's companion starts the foreground launcher when a model is requested. Only one model occupies the GPU at a time. Session count and context come from the active profile. Changing models stops the engine before the next model starts. An idle model unloads after its configured TTL. The gateway remains available during loading and swaps.
+llama-swap's companion starts the foreground launcher when a model is requested. Direct Gufo requests occupy the GPU exclusively. Only the optional swarm worker can share it with NemoChonk. Session count and context come from the active profile. Changing models stops the engine before the next model starts. An idle model unloads after its configured TTL. The gateway remains available during loading and swaps.
 
 The engine receives only KFD, the render node and its read-only model directory. It runs with dropped capabilities, no new privileges, a read-only root filesystem and the `strix_rocm.process` SELinux type. Gufo shares only the network with the router. Any process joining that namespace can reach Gufo without authentication. Limit membership to trusted workloads. The launcher mounts no credentials. Treat forwarded HTTP headers, including the inference bearer token, as visible to the engine. Bounded private Podman logs remain available for startup diagnostics.
 
-Flash Next uses Gufo’s automatic prompt cache (`cache_ram_bytes: 0`) and two sessions. The other profiles use a 4 GiB cache and three sessions. All use the default 116 GiB container memory limit with no additional container swap. Podman applies this limit when the engine starts. An explicit `memory_gib` overrides it. The limit does not reserve RAM or change the GPU's mapping budget.
+Flash Next uses Gufo’s automatic prompt cache (`cache_ram_bytes: 0`) and two sessions. The other profiles use a 4 GiB cache. All use the default 116 GiB container memory limit with no additional container swap. Podman applies this limit when the engine starts. An explicit `memory_gib` overrides it. The limit does not reserve RAM or change the GPU's mapping budget.
 
-With [116 GiB GTT](../../README.md#gpu-memory-on-the-128-gib-appliance), direct Gufo tests completed 40 near-full 64K requests for Qwen4, 19 for Inkling and 9 for Qwen3.8 27B without intervention or shared-state waits. The larger tests raised the HTTP connection limit in disposable containers. Qwen3.8 completed 10 and 11 only with help releasing the model files' cached pages after stalls. The earlier 62.54 GiB GTT results were 15, 8 and 4 respectively.
+With the earlier 65,536-token profiles and [116 GiB GTT](../../README.md#gpu-memory-on-the-128-gib-appliance), direct Gufo tests completed 40 near-full 64K requests for Qwen4, 19 for Inkling and 9 for Qwen3.8 27B without intervention or shared-state waits. The larger tests raised the HTTP connection limit in disposable containers. Qwen3.8 completed 10 and 11 only with help releasing the model files' cached pages after stalls. The earlier 62.54 GiB GTT results were 15, 8 and 4 respectively.
 
 A busy slot can be waiting. Check `gufo_shared_state_waits_total` alongside `/slots`, host `MemAvailable` and AMDGPU `mem_info_gtt_used`. The current routing stack also has a 10-request llama-swap limit per model and a 600-second Bifrost backend timeout. See [measured session limits](../../../ucore-strix-halo-ai-docs/knowledge/operations/gufo.md#session-limits-at-64k) before changing the profile.
 
@@ -103,7 +103,7 @@ python3 -I verify.py --output "$HOME/.local/share/ai-box/gufo/verification.json"
 systemctl --user status ai-box-llama-swap.service ai-box-swap-engines.service ai-box-bifrost.service
 ```
 
-By default the verifier exercises all installed Gufo profiles through Bifrost and reloads the first if more than one is installed. Use `--model` to select or repeat IDs. It checks arithmetic, streamed responses, the configured sessions and context, optional speculation and vision, Responses, tool calls, JSON output and long-context recall. The shipped profiles use prompts exceeding 60,000 tokens. It checks gateway and router credentials, compares the two containers’ network namespaces and verifies the assigned engine port is unreachable from host loopback. The verifier runs diagnostics with `podman unshare nsenter` inside the router namespace. The report includes counts and settings without credentials, generated responses or raw prompts. These checks require real model files and a working GPU and are separate from the model-free unit tests.
+By default the verifier exercises all installed Gufo profiles through Bifrost and reloads the first if more than one is installed. Use `--model` to select or repeat IDs. It checks arithmetic, streamed responses, the configured sessions and context, optional speculation and vision, Responses, tool calls, JSON output and long-context recall. The verifier targets 66,000 input tokens per request. It tests all configured sessions together for short generations. For the slower Qwen3.8 27B prefill it limits simultaneous long requests to two to stay within the gateway timeout. It checks gateway and router credentials, compares the two containers’ network namespaces and verifies the assigned engine port is unreachable from host loopback. The verifier runs diagnostics with `podman unshare nsenter` inside the router namespace. The report includes counts and settings without credentials, generated responses or raw prompts. These checks require real model files and a working GPU and are separate from the model-free unit tests.
 
 To inspect private listeners as the serving account while a model runs, use
 

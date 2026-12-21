@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Opt into co-resident Strata and Gufo engines on the 116 GiB GTT host."""
+"""Pair Strata with Gufo and optionally Muse Glimmer on the 116 GiB GTT host."""
 import argparse
 from datetime import datetime, timezone
 import json
@@ -10,44 +10,88 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.append('/usr/share/ai-box')
-from swarm import DEFAULT_SLOTS, NEMO, QWEN, SLOTS
+from swarm import DEFAULT_SLOTS, MUSE, MUSE_ID, NEMO, QWEN, SLOTS, WORKER_ID
 
-PAIR = [NEMO, QWEN]
+PAIR = [NEMO, WORKER_ID]
+WORKER_CMD = './.local/bin/serve-gufo --worker-sessions {slots} ${{MODEL_ID}} ${{PORT}}'
 
 
-def pair(catalog, profiles, slots=DEFAULT_SLOTS):
+def pair(catalog, profiles, route, slots=DEFAULT_SLOTS):
     if type(slots) is not int or not 1 <= slots <= SLOTS:
         raise ValueError('Invalid swarm slot count')
-    if 'coResident' in catalog and catalog['coResident'] != PAIR:
+    legacy = catalog.get('coResident') == [NEMO, QWEN]
+    if 'coResident' in catalog and not legacy and catalog['coResident'] != PAIR:
         raise ValueError('Another pair is configured')
     models = catalog['models']
     if (models.get(NEMO, {}).get('cmd') != './.local/bin/serve-strata ${PORT}' or
             models.get(QWEN, {}).get('cmd') != './.local/bin/serve-gufo ${MODEL_ID} ${PORT}'):
         raise ValueError('Install the Strata and Gufo launchers first')
     profile = profiles['models'][QWEN]
-    if (profile['context'] != 65536 or profile.get('speculative') != 'dflash2'
+    if (profile['context'] != 1048576 or profile.get('speculative') != 'dflash2'
             or profile.get('cache_ram_bytes', 4 * 1024**3) != 4 * 1024**3):
-        raise ValueError('Expected the standard 64K Qwen4 DFlash2 profile')
+        raise ValueError('Install the native 1M Qwen4 DFlash2 profile first')
+    for provider, model in [('local-chat', NEMO), ('local-agent', QWEN)]:
+        if model not in route['providers'][provider]['models']:
+            raise ValueError(f'Missing {provider}/{model}')
+    old = models.get(WORKER_ID)
+    if old is not None and old.get('cmd') != WORKER_CMD.format(slots=old.get('concurrencyLimit')):
+        raise ValueError('Worker ID belongs to a different launcher')
+    if legacy:
+        models[QWEN].pop('concurrencyLimit', None)
+    agents = route['providers']['local-agent']['models']
+    if WORKER_ID not in agents:
+        agents.append(WORKER_ID)
     catalog['coResident'] = PAIR
     models[NEMO]['ttl'] = 0
-    models[QWEN]['concurrencyLimit'] = slots
-    profile['sessions'] = slots
+    models[WORKER_ID] = dict(cmd=WORKER_CMD.format(slots=slots),
+                             cmdStop='./.local/bin/serve-gufo --stop ${MODEL_ID}',
+                             network='router', checkEndpoint='/ready',
+                             ttl=profile.get('ttl', 900), concurrencyLimit=slots)
 
 
-def configure(activate, slots=DEFAULT_SLOTS):
+def add_muse(catalog, route, slots):
+    if type(slots) is not int or slots not in (3, 4):
+        raise ValueError('Expected three or four Muse workers')
+    if catalog.get('coResident') != PAIR or catalog.get('alternateWorker', MUSE_ID) != MUSE_ID:
+        raise ValueError('Expected the NemoChonk and Qwen4 pair without another alternate')
+    models = catalog['models']
+    chats = route['providers']['local-chat']['models']
+    if MUSE not in chats or models.get(MUSE, {}).get('cmd') != './.local/bin/serve-muse ${PORT}':
+        raise ValueError('Install the Muse Glimmer workload first')
+    prefix = './.local/bin/serve-muse --worker-slots '
+    old = models.get(MUSE_ID)
+    if old is not None and old.get('cmd') != prefix + str(old.get('concurrencyLimit')) + ' ${PORT}':
+        raise ValueError('Muse worker ID belongs to a different launcher')
+    if MUSE_ID not in chats:
+        chats.append(MUSE_ID)
+    catalog['alternateWorker'] = MUSE_ID
+    models[MUSE_ID] = dict(cmd=prefix + str(slots) + ' ${PORT}',
+                           cmdStop=prefix + str(slots) + ' --stop',
+                           network='router', checkEndpoint='/health', ttl=900,
+                           concurrencyLimit=slots)
+
+
+def configure(activate, slots=None, muse_slots=None):
     import bifrost
     import llama_swap
 
     cfg = bifrost.directory().parent
     cat = cfg / 'llama-swap/config.json'
     gufo = Path.home() / '.local/share/ai-box/gufo/profiles.json'
-    old = {p: llama_swap.private_read(p) for p in (cat, gufo)}
+    backend = cfg / 'bifrost-backend.json'
+    old = {p: llama_swap.private_read(p) for p in (cat, backend)}
     new = {p: json.loads(v, object_pairs_hook=bifrost.unique_fields) for p, v in old.items()}
-    pair(new[cat], new[gufo], slots)
-    route = bifrost.backend_route()
-    for provider, model in [('local-chat', NEMO), ('local-agent', QWEN)]:
-        if model not in route['providers'][provider]['models']:
-            raise ValueError(f'Missing {provider}/{model}')
+    route = new[backend]
+    if getattr(bifrost, 'SWARM_WORKER', None) != WORKER_ID:
+        raise ValueError('Install the host helpers supporting the separate swarm worker first')
+    profiles = json.loads(llama_swap.private_read(gufo), object_pairs_hook=bifrost.unique_fields)
+    if slots is None:
+        slots = new[cat]['models'].get(WORKER_ID, {}).get('concurrencyLimit', DEFAULT_SLOTS)
+    pair(new[cat], profiles, route, slots)
+    if muse_slots is not None:
+        if getattr(bifrost, 'MUSE_WORKER', None) != MUSE_ID:
+            raise ValueError('Install the host helpers supporting Muse swarm routing first')
+        add_muse(new[cat], route, muse_slots)
     llama_swap.render(route, new[cat], llama_swap.backend_key(cfg / 'api-key'))
     backup = cfg / 'backups' / datetime.now(timezone.utc).strftime('swarm-%Y%m%dT%H%M%S.%fZ')
     backup.mkdir(parents=True, mode=0o700)
@@ -56,8 +100,8 @@ def configure(activate, slots=DEFAULT_SLOTS):
     print(f'Previous settings in {backup}', flush=True)
     unit = 'ai-box-llama-swap.service'
 
-    def control(action):
-        subprocess.run(['systemctl', '--user', action, unit], check=True)
+    def control(action, *services):
+        subprocess.run(['systemctl', '--user', action, *(services or (unit,))], check=True)
 
     if activate:
         control('stop')
@@ -68,21 +112,24 @@ def configure(activate, slots=DEFAULT_SLOTS):
             raise ValueError('Invalid llama-swap configuration')
         if activate:
             control('start')
+            control('restart', 'ai-box-bifrost.service')
     except BaseException:
         for path, contents in old.items():
             bifrost.private_write(path, contents)
         if activate:
-            control('restart')
+            control('restart', unit, 'ai-box-bifrost.service')
         raise
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--activate', action='store_true', help='Restart the router')
-    parser.add_argument('--slots', type=int, default=DEFAULT_SLOTS,
-                        help=f'Qwen4 server slots (1–{SLOTS}, default {DEFAULT_SLOTS})')
+    parser.add_argument('--activate', action='store_true', help='Restart the router and Bifrost')
+    parser.add_argument('--slots', type=int,
+                        help=f'Qwen4 slots (1–{SLOTS}, keep existing or default to {DEFAULT_SLOTS})')
+    parser.add_argument('--muse-slots', type=int, choices=(3, 4),
+                        help='Add the Muse Glimmer swarm with 64K llama.cpp or four 256K libosmos workers')
     args = parser.parse_args()
     if os.geteuid() == 0:
         parser.error('Run as the serving account')
     os.umask(0o077)
-    configure(args.activate, args.slots)
+    configure(args.activate, args.slots, args.muse_slots)

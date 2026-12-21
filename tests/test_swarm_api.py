@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(ROOT / 'workloads/swarm'),
                                str(ROOT / 'system_files/usr/share/ai-box'), *sys.path]):
     import api
+    import configure
     import bifrost
     import coordinator
     import install_api
@@ -21,6 +22,53 @@ with patch.object(sys, 'path', [str(ROOT / 'workloads/swarm'),
 
 
 class SwarmRoute(unittest.TestCase):
+    def test_muse_option_preserves_qwen_and_limits_grants(self):
+        route = json.loads((ROOT / 'examples/routes/swap-only.json').read_text())
+        catalog = json.loads((ROOT / 'examples/ai-box/llama-swap/config.json').read_text())
+        profile = json.loads((ROOT / 'workloads/gufo/profiles/qwen4-35b-a3b.json').read_text())
+        configure.pair(catalog, {'models': {swarm.QWEN: profile}}, route, slots=8)
+        for slots in (4, 4, 3):
+            configure.add_muse(catalog, route, slots)
+            self.assertEqual(swarm.muse_limit(catalog), slots)
+            self.assertEqual(catalog['models'][swarm.WORKER_ID]['concurrencyLimit'], 8)
+            self.assertEqual(catalog['alternateWorker'], swarm.MUSE_ID)
+            self.assertIn(f'--worker-slots {slots}', catalog['models'][swarm.MUSE_ID]['cmd'])
+            llama_swap.render(dict(route, swarm=True), catalog, 'test')
+        config = bifrost.configuration(**route, swarm=True)
+        for gateway in (config, bifrost.configuration(**route)):
+            providers = gateway['providers']
+            chat = providers['local-chat']['network_config']
+            self.assertEqual(chat['default_request_timeout_in_seconds'], 7200)
+            self.assertEqual(chat['stream_idle_timeout_in_seconds'], 3600)
+            self.assertEqual(providers['local-agent']['network_config']['default_request_timeout_in_seconds'], 600)
+        outer = config['providers']['local-swarm']['network_config']
+        self.assertEqual(outer['default_request_timeout_in_seconds'], swarm.OSMOS_DEADLINE + 60)
+        self.assertEqual(outer['stream_idle_timeout_in_seconds'], 3600)
+        general, internal = config['governance']['virtual_keys']
+        def grants(client):
+            return {g['provider']: g['allowed_models'] for g in client['provider_configs']}
+        self.assertEqual(grants(general)['local-swarm'], [api.MODEL, api.MUSE_MODEL])
+        self.assertIn(swarm.MUSE, grants(general)['local-chat'])
+        self.assertNotIn(swarm.MUSE_ID, grants(general)['local-chat'])
+        self.assertEqual(grants(internal), {'local-chat': [swarm.NEMO, swarm.MUSE_ID],
+                                           'local-agent': [swarm.WORKER_ID]})
+        catalog['models'][swarm.MUSE_ID]['cmd'] = 'other'
+        with self.assertRaises(ValueError):
+            configure.add_muse(catalog, route, 4)
+
+    def test_image_upgrade_preserves_pre_migration_pair(self):
+        route = json.loads((ROOT / 'examples/routes/swap-only.json').read_text())
+        config = bifrost.configuration(swarm=True, **route)
+        for name in ('local-chat', 'local-swarm'):
+            network = config['providers'][name]['network_config']
+            self.assertEqual(network['default_request_timeout_in_seconds'], 600)
+            self.assertNotIn('stream_idle_timeout_in_seconds', network)
+        general, internal = config['governance']['virtual_keys']
+        self.assertEqual({g['provider']: g['allowed_models'] for g in internal['provider_configs']},
+                         {'local-chat': [swarm.NEMO], 'local-agent': [swarm.QWEN]})
+        direct = next(g for g in general['provider_configs'] if g['provider'] == 'local-agent')
+        self.assertIn(swarm.QWEN, direct['allowed_models'])
+
     def test_opt_in_preserves_existing_models_and_separates_credentials(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)):
             cfg = bifrost.directory().parent
@@ -33,7 +81,9 @@ class SwarmRoute(unittest.TestCase):
             bifrost.private_write(path, json.dumps(catalog))
             with self.assertRaises(ValueError):
                 install_api.install(False)
-            catalog['coResident'] = [swarm.NEMO, swarm.QWEN]
+            profile = json.loads((ROOT / 'workloads/gufo/profiles/qwen4-35b-a3b.json').read_text())
+            configure.pair(catalog, {'models': {swarm.QWEN: profile}}, route)
+            bifrost.private_write(cfg / 'bifrost-backend.json', json.dumps(route))
             bifrost.private_write(path, json.dumps(catalog))
             install_api.install(False)
             self.assertTrue((Path(tmp) / '.local/share/ai-box/swarm/coordinator.py').is_file())
@@ -50,7 +100,10 @@ class SwarmRoute(unittest.TestCase):
             general, internal, speech = config['governance']['virtual_keys']
             self.assertIn('local-swarm', [g['provider'] for g in general['provider_configs']])
             self.assertEqual({g['provider']: g['allowed_models'] for g in internal['provider_configs']},
-                             {'local-chat': [swarm.NEMO], 'local-agent': [swarm.QWEN]})
+                             {'local-chat': [swarm.NEMO], 'local-agent': [swarm.WORKER_ID]})
+            allowed = next(g['allowed_models'] for g in general['provider_configs'] if g['provider'] == 'local-agent')
+            self.assertIn(swarm.QWEN, allowed)
+            self.assertNotIn(swarm.WORKER_ID, allowed)
             self.assertEqual([g['provider'] for g in speech['provider_configs']], ['local-stt'])
             files = [cfg / 'bifrost' / name for name in ('swarm-key', 'swarm-client-key', 'client-key')]
             keys = [p.read_text() for p in files]
@@ -118,7 +171,7 @@ def reply(text=None, calls=None, stream=False):
 class SwarmHTTP(unittest.TestCase):
     def setUp(self):
         self.server = SimpleNamespace(authorization=b'Bearer private', client_key='internal',
-                                      busy=threading.Lock(), workers=2)
+                                      busy=threading.Lock(), profiles={api.MODEL: (2, swarm.WORKER)})
         self.body = json.loads((ROOT / 'examples/requests/swarm.json').read_text())
         self.assertEqual(self.body['model'], 'local-swarm/' + api.MODEL)
         self.body['model'] = api.MODEL
@@ -175,6 +228,48 @@ class SwarmHTTP(unittest.TestCase):
         workers = [c.args[2] for c in worker.call_args_list]
         self.assertCountEqual([('FIRST' in p, 'LAST' in p) for p in workers], [(True, False), (False, True)])
         self.assertTrue(all(len(p.encode()) + 512 < swarm.WORKER_CONTEXT for p in workers))
+
+    def test_muse_delegation_is_opt_in_and_bounded(self):
+        body = json.loads((ROOT / 'examples/requests/swarm-muse.json').read_text())
+        self.assertEqual(body['model'], 'local-swarm/' + api.MUSE_MODEL)
+        body.update(model=api.MUSE_MODEL, stream=False)
+        self.assertEqual(self.send(body)[0], 400)
+        self.server.profiles[api.MUSE_MODEL] = (4, swarm.MUSE_WORKER)
+        jobs = [dict(section=1, task=str(i)) for i in range(4)]
+        plan = delegation(jobs)
+        with patch.object(swarm, 'exchange', side_effect=[reply(calls=[plan]), reply('ok')]), \
+                patch.object(swarm, 'complete', return_value=('brief', dict(truncated=False))) as worker:
+            status, payload = self.send(body)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(payload)['model'], api.MUSE_MODEL)
+            self.assertEqual([c.args[1] for c in worker.call_args_list], [swarm.MUSE_WORKER] * 4)
+        self.server.profiles[api.MUSE_MODEL] = (3, swarm.MUSE_WORKER)
+        with patch.object(swarm, 'exchange', return_value=reply(calls=[plan])), \
+                patch.object(swarm, 'complete') as worker:
+            self.assertEqual(self.send(body)[0], 502)
+            worker.assert_not_called()
+
+    def test_libosmos_large_unicode_sections_and_four_full_worker_budgets(self):
+        self.server.profiles[api.MUSE_MODEL] = (4, swarm.MUSE_WORKER)
+        source = '🙂' * (252608 // 4)
+        text = source * 4
+        body = dict(self.body, model=api.MUSE_MODEL, stream=False,
+                    messages=[dict(role='user', content=text)])
+        plan = delegation([dict(section=i, task=f'read {i}') for i in range(1, 5)])
+        with patch.object(swarm, 'worker_context', return_value=swarm.OSMOS_CONTEXT), \
+                patch.object(swarm, 'exchange', side_effect=[reply(calls=[plan]), reply('ok')]) as gateway, \
+                patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as ask:
+            self.assertEqual(self.send(body)[0], 200)
+        request = gateway.call_args_list[0].args[1]
+        self.assertEqual(request['tools'][-1]['function']['parameters']['properties']['assignments']['maxItems'], 4)
+        self.assertEqual(ask.call_count, 4)
+        for c in ask.call_args_list:
+            self.assertIn(source, c.args[2])
+            self.assertLessEqual(len(c.args[2].encode()) + c.args[3], 262144)
+            self.assertGreater(c.kwargs['timeout'], 7200)
+        for c in gateway.call_args_list:
+            self.assertLessEqual(c.args[2], swarm.OSMOS_DEADLINE)
+            self.assertGreater(c.args[2], 7200)
 
     def test_synthesis_only_and_usage(self):
         for stream in (True, False):

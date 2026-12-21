@@ -1,6 +1,6 @@
 {
-  "context": 65536,
-  "sessions": 3,
+  "context": 262144,
+  "sessions": 4,
   "speculative": "dflash2",
   "model": "Qwen3.8-27B-UD-Q8_K_XL.gguf",
   "drafter": "Qwen3.8-27B-DFlash2-Q4_K_M.gguf",

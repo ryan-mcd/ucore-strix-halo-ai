@@ -1,0 +1,6 @@
+AI Box Muse worker, linux/amd64, gfx1151
+libosmos 0.34.3 (MIT), https://github.com/mrsirg97-rgb/libosmos/releases/tag/v0.34.3
+Source archive includes libevt (MIT) and stb_image (MIT option).
+ROCm SDK 10.1.0 and Ubuntu 24.04 shared libraries are dynamically linked.
+See /usr/share/licenses for accompanying notices, package versions and file hashes.
+Model and drafter are supplied separately by the operator under their own terms.

@@ -38,8 +38,8 @@ class OperatorExamples(unittest.TestCase):
         port, config, _, launchers = llama_swap.inputs()
         self.assertEqual(set(config['models']), {'qwen4-35b-a3b', 'qwen3.8-27b',
                                                  'qwen3.8-flash-next', 'inkling-2-mini',
-                                                 'nemochonk-nano-95b-a7b-preview'})
-        self.assertEqual(len(launchers), 5)
+                                                 'nemochonk-nano-95b-a7b-preview', 'muse-glimmer-1.5-30b'})
+        self.assertEqual(len(launchers), 6)
         self.assertIn('nemochonk-nano-95b-a7b-preview', combined['local-chat']['keys'][0]['models'])
         self.assertNotIn('nemochonk-nano-95b-a7b-preview', combined['local-agent']['keys'][0]['models'])
         self.assertIn('local-stt', combined)
@@ -78,21 +78,28 @@ class OperatorExamples(unittest.TestCase):
         providers = self.route('routes/remote-coding.json')
         self.assertEqual(providers['cuda-coding']['network_config']['base_url'],
                          'http://100.101.102.103:8080')
-        providers = bifrost.configuration(**bifrost.backend_route(), swarm=True)['providers']
+        route = bifrost.backend_route()
+        route['providers']['local-chat']['models'].append(bifrost.MUSE_WORKER)
+        providers = bifrost.configuration(**route, swarm=True)['providers']
         pi = json.loads((EXAMPLES / 'pi/models.json').read_text())['providers']
         self.assertEqual(set(pi), {'ai-box-lan', 'ai-box-tail'})
         for profile in pi.values():
             self.assertTrue(profile['baseUrl'].endswith(':8081/v1'))
             self.assertEqual(profile['apiKey'], '$AI_BOX_BIFROST_KEY')
             expected = {'local-agent/' + name for name in providers['local-agent']['keys'][0]['models']}
-            expected.update(['local-chat/nemochonk-nano-95b-a7b-preview', 'local-swarm/nemochonk-swarm'])
+            expected.update(['local-chat/nemochonk-nano-95b-a7b-preview', 'local-swarm/nemochonk-swarm',
+                             'local-chat/muse-glimmer-1.5-30b', 'local-swarm/nemochonk-muse-swarm'])
             self.assertEqual({m['id'] for m in profile['models']}, expected)
             for entry in profile['models']:
                 provider, name = entry['id'].split('/')
                 self.assertIn(name, providers[provider]['keys'][0]['models'])
                 if provider != 'local-agent':
                     self.assertEqual(entry['input'], ['text'])
-                    self.assertEqual(entry['maxTokens'], 2048)
+                    if name == 'muse-glimmer-1.5-30b':
+                        self.assertEqual(entry['maxTokens'], 16384)
+                        self.assertTrue(entry['reasoning'])
+                    else:
+                        self.assertEqual(entry['maxTokens'], 2048)
                     self.assertEqual(entry['contextWindow'], 1048576)
                     continue
                 source = ROOT / 'workloads/gufo/profiles' / (name + '.json')

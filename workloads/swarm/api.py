@@ -16,12 +16,14 @@ import coordinator
 import swarm
 
 MODEL = 'nemochonk-swarm'
+MUSE_MODEL = 'nemochonk-muse-swarm'
 PORT = 9071
 MAX_OUTPUT = 2048
 
 
-def parse(body):
-    if not isinstance(body, dict) or body.get('model') != MODEL:
+def parse(body, profiles):
+    if (not isinstance(body, dict) or not isinstance(body.get('model'), str)
+            or body['model'] not in profiles):
         raise ValueError('Unknown swarm model')
     stream = body.get('stream', False)
     limit = body.get('max_completion_tokens', body.get('max_tokens', MAX_OUTPUT))
@@ -34,15 +36,15 @@ def parse(body):
     if body.get('response_format') not in (None, {'type': 'text'}):
         raise ValueError('Structured response formats are unsupported')
     messages = coordinator.history(body.get('messages'))
-    return (messages, *coordinator.client_tools(body), min(limit, MAX_OUTPUT), stream,
+    return (body['model'], messages, *coordinator.client_tools(body), min(limit, MAX_OUTPUT), stream,
             options.get('include_usage') is True)
 
 
 class Server(ThreadingHTTPServer):
-    def __init__(self, port, key, client_key, workers):
+    def __init__(self, port, key, client_key, profiles):
         self.authorization = ('Bearer ' + key).encode()
         self.client_key = client_key
-        self.workers = workers
+        self.profiles = profiles
         self.busy = threading.Lock()
         super().__init__(('127.0.0.1', port), Handler)
 
@@ -87,7 +89,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.authorized('/v1/models'):
             self.reply(200, dict(object='list', data=[
-                dict(id=MODEL, object='model', created=0, owned_by='ai-box')]))
+                dict(id=model, object='model', created=0, owned_by='ai-box')
+                for model in self.server.profiles]))
 
     def do_POST(self):
         if not self.authorized('/v1/chat/completions'):
@@ -112,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError, RecursionError):
             return self.error(400, 'Expected a JSON body with Content-Length')
         try:
-            request = parse(body)
+            request = parse(body, self.server.profiles)
             del body
         except ValueError as exc:
             return self.error(400, str(exc))
@@ -128,10 +131,12 @@ class Handler(BaseHTTPRequestHandler):
     def event(self, data):
         self.wfile.write(b'data: ' + json.dumps(data).encode() + b'\n\n')
 
-    def generate(self, messages, tools, choice, parallel, limit, stream, include_usage):
-        base = dict(id='chatcmpl-' + uuid.uuid4().hex, created=int(time.time()), model=MODEL,
+    def generate(self, model, messages, tools, choice, parallel, limit, stream, include_usage):
+        slots, worker = self.server.profiles[model]
+        base = dict(id='chatcmpl-' + uuid.uuid4().hex, created=int(time.time()), model=model,
                     object='chat.completion.chunk' if stream else 'chat.completion')
-        deadline = time.monotonic() + 580
+        context = swarm.worker_context(worker, slots)
+        deadline = time.monotonic() + (swarm.OSMOS_DEADLINE if context == swarm.OSMOS_CONTEXT else 580)
 
         def chunk(delta, reason=None):
             self.event(dict(base, choices=[dict(index=0, delta=delta, finish_reason=reason)]))
@@ -153,7 +158,7 @@ class Handler(BaseHTTPRequestHandler):
 
         message, reason, usage = coordinator.generate(
             self.server.client_key, messages, tools, choice, parallel,
-            self.server.workers, limit, deadline, emit if stream else None)
+            slots, limit, deadline, emit if stream else None, worker, context)
         if stream:
             begin()
             for index, call in enumerate(message.get('tool_calls', [])):
@@ -172,7 +177,7 @@ if __name__ == '__main__':
         sys.exit('Run as the serving account')
     location = Path.home() / '.config/ai-box'
     catalog = json.loads((location / 'llama-swap/config.json').read_text())
-    if catalog.get('coResident') != [swarm.NEMO, swarm.QWEN]:
+    if catalog.get('coResident') != [swarm.NEMO, swarm.WORKER_ID]:
         sys.exit('Configure the NemoChonk and Qwen4 pair first')
     keys = []
     for name in ('swarm-key', 'swarm-client-key'):
@@ -182,5 +187,8 @@ if __name__ == '__main__':
         keys.append(path.read_text().strip())
     if min(map(len, keys)) < 32 or keys[0] == keys[1]:
         sys.exit('Invalid swarm credentials')
-    with Server(PORT, *keys, swarm.worker_limit()) as server:
+    profiles = {MODEL: (swarm.worker_limit(), swarm.WORKER)}
+    if slots := swarm.muse_limit(catalog):
+        profiles[MUSE_MODEL] = (slots, swarm.MUSE_WORKER)
+    with Server(PORT, *keys, profiles) as server:
         server.serve_forever()

@@ -188,6 +188,33 @@ class SharedRouter(unittest.TestCase):
         self.assertFalse(swap_engines.compatible(first, {second}, launchers))
         self.assertFalse(swap_engines.compatible(second, {first}, launchers))
 
+    def test_matrix_allows_only_one_worker_and_requires_reciprocal_host_grants(self):
+        self.route['providers']['local-agent']['models'].append('gamma')
+        self.catalog['models']['gamma'] = {'cmd': 'alt ${PORT}'}
+        self.catalog['alternateWorker'] = 'gamma'
+        for name in ('alpha', 'beta'):
+            self.catalog['models'][name]['network'] = 'router'
+        with self.assertRaises(ValueError):
+            swap.render(self.route, self.catalog, 'key')
+        self.catalog['coResident'] = ['beta', 'alpha']
+        for worker in ('beta', 'alpha', None, 'unknown', 'gamma'):
+            with self.assertRaises(ValueError):
+                swap.render(self.route, dict(self.catalog, alternateWorker=worker), 'key')
+        self.catalog['models']['gamma']['network'] = 'router'
+        config, _, launchers = swap.render(self.route, self.catalog, 'key')
+        router = config['routing']['router']
+        self.assertEqual(router['use'], 'matrix')
+        self.assertEqual(router['settings']['matrix']['vars'],
+                         dict(lead='beta', primary='alpha', alternate='gamma'))
+        primary, lead, alternate = sorted(launchers)
+        for worker in (primary, alternate):
+            self.assertTrue(swap_engines.compatible(lead, {worker}, launchers))
+            self.assertTrue(swap_engines.compatible(worker, {lead}, launchers))
+        self.assertFalse(swap_engines.compatible(primary, {alternate}, launchers))
+        self.assertFalse(swap_engines.compatible(alternate, {primary, lead}, launchers))
+        del launchers[lead]['alternate']
+        self.assertFalse(swap_engines.compatible(alternate, {lead}, launchers))
+
     def test_pair_rejects_invalid_members_and_limits(self):
         for value in (None, True, 'alpha', [], ['alpha'], ['alpha', 'beta'], ['alpha', 'alpha'],
                       ['alpha', 1], ['alpha', 'unknown'], ['alpha', 'beta', 'gamma']):

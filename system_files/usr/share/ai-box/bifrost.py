@@ -18,6 +18,9 @@ SPEECH_PORT = 9070
 SPEECH_MODEL = 'cohere-transcribe-2-nano'
 SWARM_PORT = 9071
 SWARM_MODEL = 'nemochonk-swarm'
+SWARM_WORKER = 'qwen4-35b-a3b-worker'
+MUSE_WORKER = 'muse-glimmer-1.5-30b-worker'
+MUSE_SWARM = 'nemochonk-muse-swarm'
 SWARM_TARGETS = {'local-chat': 'nemochonk-nano-95b-a7b-preview',
                  'local-agent': 'qwen4-35b-a3b'}
 ENV_FILES = {
@@ -156,6 +159,11 @@ def configuration(port=None, providers=None, speech=False, remotes=None, swarm=F
         raise ValueError('Bifrost requires a valid loopback backend port other than 8081')
     else:
         routes, grants = provider_config(port, providers)
+    # The fixed-batch CLI also uses local-chat without the optional adapter.
+    # Network deadlines apply to every model sharing a provider.
+    if 'local-chat' in routes and MUSE_WORKER in routes['local-chat']['keys'][0]['models']:
+        routes['local-chat']['network_config'].update(
+            default_request_timeout_in_seconds=7200, stream_idle_timeout_in_seconds=3600)
     if remotes is not None:
         if not isinstance(remotes, dict) or not remotes:
             raise ValueError('Expected at least one remote provider')
@@ -170,25 +178,43 @@ def configuration(port=None, providers=None, speech=False, remotes=None, swarm=F
     if swarm:
         if port == SWARM_PORT or 'local-swarm' in routes:
             raise ValueError('Swarm reserves provider local-swarm and loopback port 9071')
-        # The orchestrator can call only its two models, never itself or a remote.
+        # The orchestrator can call only its coordinator and configured workers.
         internal = []
+        swarm_models = [SWARM_MODEL]
         for name, model in SWARM_TARGETS.items():
             policy = (providers or {}).get(name, {})
+            # Existing appliances may still have the original paired Qwen4 ID.
+            # With separate profiles, reserve the smaller model for delegation.
+            if name == 'local-agent' and SWARM_WORKER in policy.get('models', []):
+                model = SWARM_WORKER
             if (model not in policy.get('models', []) or
                     'chat_completion' not in policy.get('requests', []) or
                     (name == 'local-chat' and 'chat_completion_stream' not in policy['requests'])):
                 raise ValueError(f'Missing swarm chat route for {name}/{model}')
             grant = next(g for g in grants if g['provider'] == name)
-            internal.append(dict(grant, allowed_models=[model]))
+            targets = [model]
+            if name == 'local-chat' and MUSE_WORKER in policy['models']:
+                targets.append(MUSE_WORKER)
+                swarm_models.append(MUSE_SWARM)
+            internal.append(dict(grant, allowed_models=targets))
+            if model == SWARM_WORKER or MUSE_WORKER in targets:
+                grant['allowed_models'] = [m for m in grant['allowed_models']
+                                           if m not in (SWARM_WORKER, MUSE_WORKER)]
+                if not grant['allowed_models']:
+                    raise ValueError('Expected a separate direct model alongside the swarm worker')
         clients.append({
             'id': 'ai-box-swarm-client', 'name': 'swarm-internal',
             'value': 'env.AI_BOX_SWARM_CLIENT_KEY', 'is_active': True,
             'disable_content_logging': True, 'provider_configs': internal,
         })
         api, access = provider_config(SWARM_PORT, {
-            'local-swarm': {'models': [SWARM_MODEL],
+            'local-swarm': {'models': swarm_models,
                             'requests': ['chat_completion', 'chat_completion_stream']}},
             credential='env.AI_BOX_SWARM_KEY')
+        if MUSE_SWARM in swarm_models:
+            # Allow a minute beyond the adapter's three-hour deadline.
+            api['local-swarm']['network_config'].update(
+                default_request_timeout_in_seconds=10860, stream_idle_timeout_in_seconds=3600)
         routes.update(api)
         grants.extend(access)
     if speech:

@@ -25,6 +25,12 @@
       "cmd": "/usr/bin/cat /etc/ai-box-swap/${PORT}",
       "proxy": "http://127.0.0.1:${PORT}"
     },
+    "muse-glimmer-1.5-30b": {
+      "checkEndpoint": "/health",
+      "ttl": 900,
+      "cmd": "/usr/bin/cat /etc/ai-box-swap/${PORT}",
+      "proxy": "http://127.0.0.1:${PORT}"
+    },
     "nemochonk-nano-95b-a7b-preview": {
       "checkEndpoint": "/health",
       "ttl": 900,

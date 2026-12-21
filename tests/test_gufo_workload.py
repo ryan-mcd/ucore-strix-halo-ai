@@ -57,6 +57,23 @@ class GenerationBenchmark(unittest.TestCase):
 
 
 class GufoWorkload(unittest.TestCase):
+    def test_native_profiles_and_independent_worker_share_weights(self):
+        profiles = profiles_module.load(SOURCE)
+        models = profiles['models']
+        for name in ('qwen4-35b-a3b', 'inkling-2-mini'):
+            self.assertEqual((models[name]['context'], models[name]['sessions']), (1048576, 2))
+        native = launcher.select_profile(models, launcher.QWEN, None)
+        worker = launcher.select_profile(models, launcher.WORKER, 10)
+        self.assertEqual((worker['context'], worker['sessions']), (65536, 10))
+        self.assertEqual((native['context'], native['sessions']), (1048576, 2))
+        self.assertEqual(worker['files'], native['files'])
+        args = launcher.engine_command(launcher.WORKER, 10001, worker, profiles['runtime'], Path('/var/models/llm'))
+        self.assertIn('/var/models/llm/qwen4-35b-a3b:/models:ro,Z', args)
+        self.assertEqual(args[args.index('--served-model-name') + 1], launcher.WORKER)
+        for name, count in [(launcher.WORKER, None), (launcher.WORKER, 22), (launcher.QWEN, 10)]:
+            with self.assertRaises(ValueError):
+                launcher.select_profile(models, name, count)
+
     def test_large_worker_pool_has_room_for_diagnostics(self):
         profiles = profiles_module.load(SOURCE)
         model = 'qwen4-35b-a3b'
@@ -189,13 +206,13 @@ class GufoWorkload(unittest.TestCase):
         self.assertEqual(target['repo'], 'unsloth/Qwen3.8-27B-GGUF')
         self.assertEqual(target['sha256'], 'af36ecb6b5db1407953345b746c14ac93f0657dda413910b4348683a2d990377')
         self.assertEqual((profile['context'], profile['sessions'], profile['speculative']),
-                         (65536, 3, 'dflash2'))
+                         (262144, 4, 'dflash2'))
         with self.assertRaisesRegex(ValueError, 'Unknown Gufo model'):
             profiles_module.load(SOURCE, [name, 'missing'])
 
     def test_profiles_reject_unsafe_and_inconsistent_assets(self):
         spec = profiles_module.load(SOURCE)['models']['inkling-2-mini']
-        for name in ['../bad', '-flag', 'two words', 'bad/name', 'evil;cmd']:
+        for name in ['../bad', '-flag', 'two words', 'bad/name', 'evil;cmd', 'qwen4-35b-a3b-worker']:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 profiles_module.validate(name, spec)
         for field, value in [('path', '../bad.gguf'), ('path', '/absolute.gguf'),

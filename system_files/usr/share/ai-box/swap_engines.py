@@ -62,8 +62,11 @@ def compatible(port, active, launchers):
     if len(active) != 1 or port in active:
         return False
     other = next(iter(active))
-    return (launchers[port].get('partner') == other and
-            launchers[other].get('partner') == port)
+    def allows(source, target):
+        spec = launchers[source]
+        return target in (spec.get('partner'), spec.get('alternate'))
+
+    return allows(port, other) and allows(other, port)
 
 
 def serve_pipe(spec, fd, stopped, env):

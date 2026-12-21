@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from swarm import NEMO, QWEN
+from swarm import MUSE_ID, NEMO, WORKER_ID
 
 
 def counters(pid):
@@ -34,8 +34,11 @@ def engine(name):
         fields = line.split()
         if fields[4] in ('/', '/models', '/tmp', '/var/tmp', '/run', '/dev/shm'):
             mounts[fields[4]] = dict(mode=fields[5].split(',')[0], fs=fields[fields.index('-') + 1])
+    # libosmos launches a separate GPU engine under its HTTP process.
+    pids = (cg / 'cgroup.procs').read_text().split()
+    writes = [counters(p).get('write_bytes') for p in pids]
     return dict(pid=pid, engine=counters(pid), monitor=counters(info['State']['ConmonPid']),
-                processes=len((cg / 'cgroup.procs').read_text().split()),
+                processes=len(pids), process_write_bytes=writes,
                 swap_bytes={key: (cg / ('memory.swap.' + key)).read_text().strip()
                             for key in ('max', 'current', 'peak')},
                 mounts=mounts, log_driver=log['Type'],
@@ -51,8 +54,10 @@ def report():
             block = Path('/sys/block') / Path(device).name
             zram[device] = {key: (block / key).read_text().strip()
                             for key in ('backing_dev', 'bd_stat') if (block / key).exists()}
-    return dict(swap_devices=swaps, zram=zram, gufo=engine('ai-box-gufo-' + QWEN),
-                strata=engine('ai-box-strata-' + NEMO))
+    muse = 'ai-box-llama-' + MUSE_ID
+    running = subprocess.check_output(['podman', 'ps', '--format={{.Names}}'], text=True).split()
+    worker = {'muse': engine(muse)} if muse in running else {'gufo': engine('ai-box-gufo-' + WORKER_ID)}
+    return dict(swap_devices=swaps, zram=zram, **worker, strata=engine('ai-box-strata-' + NEMO))
 
 
 if __name__ == '__main__':

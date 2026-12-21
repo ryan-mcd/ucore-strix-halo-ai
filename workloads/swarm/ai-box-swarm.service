@@ -1,5 +1,5 @@
 [Unit]
-Description=NemoChonk and Qwen4 text swarm
+Description=NemoChonk text swarm with selectable workers
 After=ai-box-bifrost.service
 ConditionPathExists=%h/.config/ai-box/bifrost/swarm-key
 ConditionPathExists=%h/.config/ai-box/bifrost/swarm-client-key

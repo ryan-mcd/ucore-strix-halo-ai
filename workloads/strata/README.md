@@ -4,7 +4,7 @@ Use `local-chat/nemochonk-nano-95b-a7b-preview` at Bifrost's `/v1/chat/completio
 
 ## Install as the serving account
 
-Follow the [host and account prerequisites](../gufo/README.md#prepare-the-account). Use the image helpers supporting `"network": "router"`. Keep `workloads/gufo` beside `workloads/strata` for the shared downloader and benchmark. Run in the account's user session from the checkout. Allow 124 GB for weights and temporary files plus space for the ROCm image and build.
+Follow the [host and account prerequisites](../gufo/README.md#prepare-the-account). Use the image helpers supporting `"network": "router"`. Keep `workloads/chat_install.py` and `workloads/gufo` beside `workloads/strata` for route installation, downloads and benchmarks. Run in the account's user session from the checkout. Allow 124 GB for weights and temporary files plus space for the ROCm image and build.
 
 ```sh
 umask 077
@@ -33,7 +33,7 @@ The [HTTP server](https://github.com/Niko1221/Strata/blob/1503ce9f3b2b175c7b1feb
 
 ## Test long conversations
 
-Run this separately on an idle server. Allow several hours for the native-window test. The gateway limits requests to 8 MiB and sets a 600-second upstream timeout. Strata processes the input before sending the first streaming event. A single long uncached prompt can exceed the timeout even when its token count fits.
+Run this separately on an idle server. Allow several hours for the native-window test. The gateway limits requests to 8 MiB and sets a 600-second upstream timeout by default. When the Muse worker alias is configured, local-chat has a 7,200-second timeout. Strata processes the input before sending the first streaming event. A single long uncached prompt can exceed the timeout even when its token count fits.
 
 ```sh
 python3 -I workloads/strata/benchmark_context.py

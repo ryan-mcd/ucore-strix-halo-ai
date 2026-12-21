@@ -34,6 +34,13 @@
       "network": "router",
       "checkEndpoint": "/health",
       "ttl": 900
+    },
+    "muse-glimmer-1.5-30b": {
+      "cmd": "./.local/bin/serve-muse ${PORT}",
+      "cmdStop": "./.local/bin/serve-muse --stop",
+      "network": "router",
+      "checkEndpoint": "/health",
+      "ttl": 900
     }
   }
 }

@@ -19,7 +19,7 @@ class Swarm(unittest.TestCase):
     def test_cli_reads_past_former_character_limit(self):
         task = 'hello ' * 4000 + 'final question'
         with patch.object(sys, 'stdin', io.StringIO(task)), patch.object(sys, 'argv', ['swarm']), \
-                patch.object(Path, 'read_text', return_value='dummy'), patch.object(swarm, 'worker_limit', return_value=4), \
+                patch.object(swarm, 'client_key', return_value='dummy'), patch.object(swarm, 'worker_limit', return_value=4), \
                 patch.object(swarm, 'run', return_value=('ok', {})) as run, patch('builtins.print'):
             swarm.main()
         self.assertEqual(run.call_args.args[0], task)
@@ -33,6 +33,30 @@ class Swarm(unittest.TestCase):
             for chunk in chunks:
                 self.assertLessEqual(len(chunk.encode()) + 4 * swarm.MAX_ASSIGNMENT + 1024 + tokens,
                                      swarm.WORKER_CONTEXT)
+
+    def test_muse_budget_follows_installed_engine_even_for_one_assignment(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)):
+            worker = swarm.MUSE_WORKER
+            marker = Path(tmp) / '.local/share/ai-box/libosmos/image-id'
+            marker.parent.mkdir(parents=True)
+            self.assertEqual(swarm.worker_context(worker, 4), 65536)
+            marker.write_text('a' * 64)
+            self.assertEqual(swarm.worker_context(worker, 4), 262144)
+            self.assertEqual(swarm.worker_context(worker, 3), 65536)
+            self.assertEqual(swarm.worker_context(swarm.WORKER, 4), 65536)
+            args = ['swarm', '--engine', 'muse', '--workers', '1']
+            source = 'x' * 252608
+            meta = dict(truncated=False, output_tokens=1)
+            with patch.object(sys, 'argv', args), patch.object(sys, 'stdin', io.StringIO(source)), \
+                    patch.object(swarm, 'worker_limit', return_value=4), \
+                    patch.object(swarm, 'client_key', return_value='dummy'), patch('builtins.print'), \
+                    patch.object(swarm, 'complete', side_effect=[('["read"]', meta), ('ok', meta),
+                                                               ('summary', meta)]) as ask:
+                swarm.main()
+            self.assertIn(source, ask.call_args_list[1].args[2])
+            self.assertEqual([call.kwargs['timeout'] for call in ask.call_args_list], [7220] * 3)
+            marker.unlink()
+            self.assertEqual(swarm.worker_context(worker, 4), 65536)
 
     def test_invalid_section_stops_before_any_worker_call(self):
         for bad in ('0: first', '20: second', 'wrong', '1: '):
@@ -53,28 +77,62 @@ class Swarm(unittest.TestCase):
             catalog = Path(tmp) / '.config/ai-box/llama-swap/config.json'
             catalog.parent.mkdir(parents=True)
             for slots in (3, 10, 21):
-                catalog.write_text(json.dumps({'models': {swarm.QWEN: {'concurrencyLimit': slots}}}))
+                catalog.write_text(json.dumps({'models': {swarm.WORKER_ID: {'concurrencyLimit': slots}}}))
                 self.assertEqual(swarm.worker_limit(), slots)
+
+    def test_cli_selects_installed_muse_pool_and_rejects_excess(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)), \
+                patch.object(swarm, 'client_key', return_value='dummy'), patch.object(swarm, 'run',
+                return_value=('ok', {})) as run, patch('builtins.print'), patch.object(sys, 'stderr', io.StringIO()):
+            catalog = Path(tmp) / '.config/ai-box/llama-swap/config.json'
+            catalog.parent.mkdir(parents=True)
+            self.assertEqual(swarm.worker_limit(swarm.MUSE_WORKER), 0)
+            for slots in (4, 3):
+                catalog.write_text(json.dumps({'alternateWorker': swarm.MUSE_ID,
+                    'models': {swarm.MUSE_ID: {'concurrencyLimit': slots}}}))
+                argv = ['swarm', '--engine', 'muse']
+                with patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO('task')):
+                    swarm.main()
+                    self.assertEqual(run.call_args.args[1], slots)
+                    self.assertEqual(run.call_args.kwargs['worker'], swarm.MUSE_WORKER)
+                with patch.object(sys, 'argv', argv + ['--workers', str(slots + 1)]), self.assertRaises(SystemExit):
+                    swarm.main()
+
+    def test_cli_uses_internal_key_only_with_swarm_api(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)):
+            cfg = Path(tmp) / '.config/ai-box'
+            (cfg / 'bifrost').mkdir(parents=True)
+            (cfg / 'bifrost/client-key').write_text('general')
+            (cfg / 'bifrost/swarm-client-key').write_text('internal')
+            for enabled, expected in [(True, 'internal'), (False, 'general')]:
+                (cfg / 'bifrost-backend.json').write_text(json.dumps({'swarm': enabled}))
+                self.assertEqual(swarm.client_key(), expected)
 
     def test_profile_changes_are_scoped_and_repeatable(self):
         catalog = json.loads((ROOT / 'examples/ai-box/llama-swap/config.json').read_text())
         worker = json.loads((ROOT / 'workloads/gufo/profiles/qwen4-35b-a3b.json').read_text())
         profiles = {'models': {swarm.QWEN: worker, 'other': {'sessions': 1}}}
-        configure.pair(catalog, profiles)
-        self.assertEqual(catalog['coResident'], [swarm.NEMO, swarm.QWEN])
+        route = json.loads((ROOT / 'examples/ai-box/bifrost-backend.json').read_text())
+        catalog['coResident'] = [swarm.NEMO, swarm.QWEN]
+        catalog['models'][swarm.QWEN]['concurrencyLimit'] = 10
+        configure.pair(catalog, profiles, route)
+        self.assertEqual(catalog['coResident'], [swarm.NEMO, swarm.WORKER_ID])
         self.assertEqual(catalog['models'][swarm.NEMO]['ttl'], 0)
-        self.assertEqual(catalog['models'][swarm.QWEN]['concurrencyLimit'], 10)
-        self.assertEqual(worker['sessions'], 10)
-        self.assertEqual(profiles['models']['other'], {'sessions': 1})
-        original = copy.deepcopy((catalog, profiles))
-        configure.pair(catalog, profiles)
-        self.assertEqual((catalog, profiles), original)
-        configure.pair(catalog, profiles, slots=8)
-        self.assertEqual(worker['sessions'], 8)
-        self.assertEqual(catalog['models'][swarm.QWEN]['concurrencyLimit'], 8)
-        worker['context'] *= 2
+        self.assertNotIn('concurrencyLimit', catalog['models'][swarm.QWEN])
+        alias = catalog['models'][swarm.WORKER_ID]
+        self.assertEqual(alias['concurrencyLimit'], 10)
+        self.assertIn('--worker-sessions 10', alias['cmd'])
+        self.assertIn(swarm.WORKER_ID, route['providers']['local-agent']['models'])
+        self.assertEqual((worker['sessions'], worker['context']), (2, 1048576))
+        original = copy.deepcopy((catalog, profiles, route))
+        configure.pair(catalog, profiles, route)
+        self.assertEqual((catalog, profiles, route), original)
+        configure.pair(catalog, profiles, route, slots=8)
+        self.assertEqual(catalog['models'][swarm.WORKER_ID]['concurrencyLimit'], 8)
+        self.assertEqual(worker['sessions'], 2)
+        catalog['models'][swarm.WORKER_ID]['cmd'] = 'other'
         with self.assertRaises(ValueError):
-            configure.pair(catalog, profiles)
+            configure.pair(catalog, profiles, route)
 
     def test_untrusted_plan_cannot_select_models_or_expand_work(self):
         for bad in ['["same"," SAME "]', '{"cmd":"cmd"}', '[1,2]', '[]', '["only"]',
