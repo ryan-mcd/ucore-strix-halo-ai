@@ -1,0 +1,15 @@
+{
+  "pack": "muse-glimmer-1.5",
+  "served_name": "muse-glimmer-1.5-30b-worker",
+  "model": "/models/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+  "drafter": "/models/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+  "max_context": 65536,
+  "kv_tokens": 262144,
+  "parallel": 4,
+  "slots": {"keep": false},
+  "max_body_mb": 8,
+  "max_tokens": 4096,
+  "temperature": 1.0,
+  "top_p": 0.95,
+  "top_k": 64
+}
