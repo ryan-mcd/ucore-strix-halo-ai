@@ -98,11 +98,22 @@ class Libosmos(unittest.TestCase):
                 install.install(True)
                 self.assertFalse(server.OSMOS_ID.exists())
 
-    def test_ci_has_no_registry_or_model_upload(self):
+    def test_only_reusable_publisher_can_sign_and_push(self):
         workflow = (ROOT / '.github/workflows/build-libosmos.yml').read_text()
-        self.assertIn('contents: read', workflow)
+        build, rest = workflow.split('\n  publish:\n')
+        publish, verify = rest.split('\n  verify:\n')
+        self.assertIn('contents: read', build)
+        self.assertIn('target: libosmos', publish)
+        self.assertIn('uses: ./.github/workflows/publish.yml', publish)
+        self.assertIn("github.event_name != 'pull_request'", publish)
+        self.assertIn('github.event.repository.default_branch', publish)
+        self.assertIn('needs.publish.outputs.digest', verify)
+        self.assertIn('packages: read', verify)
+        self.assertIn('podman pull', verify)
+        self.assertIn('libosmos) image="ghcr.io/${GITHUB_REPOSITORY,,}-libosmos"',
+                      (ROOT / '.github/workflows/publish.yml').read_text())
         for forbidden in ('packages: write', 'podman push', 'SIGNING_SECRET', 'download_models.py'):
-            self.assertNotIn(forbidden, workflow)
+            self.assertNotIn(forbidden, build + verify)
         container = (HERE / 'Containerfile').read_text()
         self.assertIn('FROM scratch', container)
         self.assertIn('USER 1000:1000', container)

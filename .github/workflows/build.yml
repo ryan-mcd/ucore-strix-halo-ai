@@ -8,6 +8,9 @@ on:
     paths-ignore:
       - "**/*.md"
       - "workloads/cohere-npu/**"
+      - "workloads/libosmos/**"
+      - "tests/test_libosmos.py"
+      - ".github/workflows/build-libosmos.yml"
       - "tests/test_speech_workload.py"
       - ".github/workflows/build-cohere-npu.yml"
   schedule:

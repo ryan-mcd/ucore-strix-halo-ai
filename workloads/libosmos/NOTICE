@@ -4,3 +4,28 @@ Source archive includes libevt (MIT) and stb_image (MIT option).
 ROCm SDK 10.1.0 and Ubuntu 24.04 shared libraries are dynamically linked.
 See /usr/share/licenses for accompanying notices, package versions and file hashes.
 Model and drafter are supplied separately by the operator under their own terms.
+
+The dynamic libraries are replaceable. You may modify them and reverse engineer
+for debugging those modifications. Retain the notices, licenses and sources
+when redistributing. To inspect without running the image, create a stopped
+container and copy /usr/share/licenses and /usr/share/sources with podman cp.
+To relink, build the replacement ABI-compatible shared objects, overlay them
+in /lib or /lib64 in a derived image and recreate the container.
+
+* libc, libdl, libm, libpthread, librt and the loader come from Ubuntu glibc
+  (LGPL-2.1 or later, see libc6 for individual terms). libgcc_s and libstdc++
+  come from gcc-14 (GPLv3 with GCC Runtime Library Exception where applicable).
+  See ubuntu-packages, the three package copyright files and common-licenses.
+  For each .dsc, use dpkg-source -x with its adjacent upstream and Ubuntu
+  archives to get the packaging, patches and build instructions.
+* librocm_sysdeps_* are AMD's private builds of numactl (libnuma, LGPL-2.1),
+  elfutils (libelf, LGPLv3 option), libdrm and libdrm_amdgpu, bzip2, XZ
+  (liblzma), zlib and Zstandard (BSD option). Their original source archives
+  accompany AMD's TheRock sources. TheRock third-party/sysdeps and patches
+  include the build recipes and changes to library names and symbol versions.
+  See ROCm/ for license texts and libdrm copyright headers.
+* For HIP, HSA, COMGR, rocprofiler-register, kpack, LLVM and Clang see ROCm/
+  including NOTICES.txt and therock_manifest.json for SDK revisions.
+* sources.json records download locations and SHA-256 for the source bundle
+  and supplemental notices. Original license notices remain in the archives.
+  No changes were made here to the shared library binaries.

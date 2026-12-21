@@ -2,6 +2,10 @@ name: Publish signed OCI image
 
 on:
   workflow_call:
+    outputs:
+      digest:
+        description: Signed and promoted OCI manifest digest
+        value: ${{ jobs.publish.outputs.digest }}
     inputs:
       artifact-id:
         required: true
@@ -25,6 +29,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.promote.outputs.digest }}
     # Fresh runner: no checkout, build scripts, or candidate executables run here.
     steps:
       - name: Download candidate
@@ -45,6 +51,7 @@ jobs:
           cosign-release: v3.1.4
 
       - name: Verify, sign and promote candidate
+        id: promote
         env:
           TARGET: ${{ inputs.target }}
           REGISTRY_USER: ${{ github.actor }}
@@ -67,6 +74,7 @@ jobs:
           case "$TARGET" in
             coreos) image="ghcr.io/${GITHUB_REPOSITORY,,}" ;;
             cohere-npu) image="ghcr.io/${GITHUB_REPOSITORY,,}-cohere-npu" ;;
+            libosmos) image="ghcr.io/${GITHUB_REPOSITORY,,}-libosmos" ;;
             *) echo "::error::Invalid image target"; exit 1 ;;
           esac
           mapfile -t tags < <(jq --exit-status --raw-output '.tags[]' metadata.json)
@@ -100,6 +108,7 @@ jobs:
             skopeo copy --authfile "$DOCKER_CONFIG/config.json" --preserve-digests \
               "docker://${image}@${digest}" "docker://${reference}"
           done
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
           printf 'Published signed image: %s@%s\n' "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remove temporary credentials

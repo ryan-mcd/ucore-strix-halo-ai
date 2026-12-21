@@ -1,0 +1,86 @@
+{
+  "TheRock-b324869fb3116353ac7eec5e6926aa3d452ac987.tar.gz": {
+    "sha256": "f8e68923c54fb2b42dadf0cd7778bd92246a3843ec50c601d6df396c19eb0caa",
+    "url": "https://codeload.github.com/ROCm/TheRock/tar.gz/b324869fb3116353ac7eec5e6926aa3d452ac987"
+  },
+  "bzip2-1.0.8.tar.gz": {
+    "sha256": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269",
+    "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/bzip2-1.0.8.tar.gz"
+  },
+  "clang-LICENSE.txt": {
+    "sha256": "ebcd9bbf783a73d05c53ba4d586b8d5813dcdf3bbec50265860ccc885e606f47",
+    "url": "https://raw.githubusercontent.com/ROCm/llvm-project/d6f6cb691863e9258034ab48c1dfce21689d5606/clang/LICENSE.TXT"
+  },
+  "compiler-rt-LICENSE.txt": {
+    "sha256": "1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d",
+    "url": "https://raw.githubusercontent.com/ROCm/llvm-project/d6f6cb691863e9258034ab48c1dfce21689d5606/compiler-rt/LICENSE.TXT"
+  },
+  "elfutils-0.195.tar.bz2": {
+    "sha256": "37629fdf7f1f3dc2818e138fca2b8094177d6c2d0f701d3bb650a561218dc026",
+    "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/elfutils-0.195.tar.bz2"
+  },
+  "gcc-14_14.2.0-4ubuntu2~24.04.2.debian.tar.xz": {
+    "sha256": "e403415c9a697e50e25ace2a0a0f462a01723bd23825e70e08c31c419564af36",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gcc-14/gcc-14_14.2.0-4ubuntu2~24.04.2.debian.tar.xz"
+  },
+  "gcc-14_14.2.0-4ubuntu2~24.04.2.dsc": {
+    "sha256": "a9e320890099ff59d9f20deaf2077ef70f33e444dbfb58336212f07577b4b0ad",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gcc-14/gcc-14_14.2.0-4ubuntu2~24.04.2.dsc"
+  },
+  "gcc-14_14.2.0.orig.tar.gz": {
+    "sha256": "768c314c11eeab56ccebb91eb42ec4a41122fa94f0d83400126401942622197b",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gcc-14/gcc-14_14.2.0.orig.tar.gz"
+  },
+  "glibc_2.39-0ubuntu8.13.debian.tar.xz": {
+    "sha256": "55f770650ed35a69b68cb8cf4d3bbc7e6e14d98855c6ff25540a37682c334be8",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/glibc/glibc_2.39-0ubuntu8.13.debian.tar.xz"
+  },
+  "glibc_2.39-0ubuntu8.13.dsc": {
+    "sha256": "94247f84ef4e06270320dfffbc608d7fefa5f3afa5426a1699e87ca9aedbe28b",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/glibc/glibc_2.39-0ubuntu8.13.dsc"
+  },
+  "glibc_2.39.orig.tar.xz": {
+    "sha256": "f77bd47cf8170c57365ae7bf86696c118adb3b120d3259c64c502d3dc1e2d926",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/glibc/glibc_2.39.orig.tar.xz"
+  },
+  "glibc_2.39.orig.tar.xz.asc": {
+    "sha256": "2cce427ef7933c17379f5514e4f0ccf8dffae5bf8c72f0f7e0bf8b8401f34be5",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/glibc/glibc_2.39.orig.tar.xz.asc"
+  },
+  "libcxx-LICENSE.txt": {
+    "sha256": "539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b",
+    "url": "https://raw.githubusercontent.com/ROCm/llvm-project/d6f6cb691863e9258034ab48c1dfce21689d5606/libcxx/LICENSE.TXT"
+  },
+  "libdrm-libdrm-2.4.134.tar.bz2": {
+    "sha256": "d77e5af336b6491f9e2427378244912ef5295c3c034af76846c0fcffe2eb869c",
+    "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/libdrm-libdrm-2.4.134.tar.bz2"
+  },
+  "libunwind-LICENSE.txt": {
+    "sha256": "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d",
+    "url": "https://raw.githubusercontent.com/ROCm/llvm-project/d6f6cb691863e9258034ab48c1dfce21689d5606/libunwind/LICENSE.TXT"
+  },
+  "llvm-LICENSE.txt": {
+    "sha256": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee",
+    "url": "https://raw.githubusercontent.com/ROCm/llvm-project/d6f6cb691863e9258034ab48c1dfce21689d5606/llvm/LICENSE.TXT"
+  },
+  "numactl-2.0.19.tar.gz": {
+    "sha256": "f2672a0381cb59196e9c246bf8bcc43d5568bc457700a697f1a1df762b9af884",
+    "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/numactl-2.0.19.tar.gz"
+  },
+  "shared_kpack_LICENSE": {
+    "sha256": "e071e8c7d920817b6415f4b87c115c6aefafe137e36843b3723f28dde5f484c3",
+    "url": "https://raw.githubusercontent.com/ROCm/rocm-systems/7da43026e4f2ef7600433c38c820732f7a205d22/shared/kpack/LICENSE"
+  },
+  "xz-5.8.1.tar.bz2": {
+    "sha256": "5965c692c4c8800cd4b33ce6d0f6ac9ac9d6ab227b17c512b6561bce4f08d47e",
+    "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/xz-5.8.1.tar.bz2"
+  },
+  "zlib-1.3.2.tar.gz": {
+    "sha256": "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16",
+    "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/zlib-1.3.2.tar.gz"
+  },
+  "zstd-1.5.7.tar.gz": {
+    "sha256": "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3",
+    "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/zstd-1.5.7.tar.gz"
+  }
+}

@@ -4,3 +4,8 @@
 !runtime.sh
 !NOTICE
 !osmos.json
+!sources.json
+!sources.py
+!inventory.py
+!sources/
+!sources/**

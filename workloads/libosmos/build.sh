@@ -8,7 +8,10 @@ if [[ ! -f osmos.tar.gz ]]; then
         https://github.com/mrsirg97-rgb/libosmos/releases/download/v0.34.3/osmos-0.34.3.tar.gz \
         --output osmos.tar.gz
 fi
+python3 -I sources.py fetch
 podman build --network=none --http-proxy=false --format oci --platform linux/amd64 \
+    --label "org.opencontainers.image.source=${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-ryan-mcd/ucore-strix-halo-ai}" \
+    --label "org.opencontainers.image.revision=${GITHUB_SHA:-local}" \
     --pull=missing --tag "$image" .
 for binary in osmos-serve osmos-api; do
     podman run --rm --network=none --read-only --cap-drop=all --security-opt=no-new-privileges \

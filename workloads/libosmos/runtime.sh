@@ -10,7 +10,9 @@ install -m 0644 NOTICE LICENSE "$licenses/"
 install -m 0644 third_party/libevt/LICENSE "$licenses/libevt"
 sed -n '/ALTERNATIVE A - MIT License/,/ALTERNATIVE B/{ /ALTERNATIVE B/!p; }' third_party/stb/stb_image.h >"$licenses/stb"
 grep -q 'Sean Barrett' "$licenses/stb"
-cp -rL "$ROCM_DEVEL_PATH/share/doc" "$licenses/ROCm"
+mkdir "$licenses/ROCm"
+cp -rL "$ROCM_DEVEL_PATH/share/doc/"{NOTICES.txt,amd_comgr,hip,rocr,rocprofiler-register} "$licenses/ROCm/"
+cp "$ROCM_DEVEL_PATH/share/therock/therock_manifest.json" "$licenses/ROCm/"
 test -s "$licenses/ROCm/NOTICES.txt"
 cp -rL /usr/share/common-licenses "$licenses/"
 for pkg in libc6 libstdc++6 libgcc-s1; do
@@ -29,5 +31,7 @@ while read -r lib; do
     esac
 done < <(awk '/=> \// {print $3}' /tmp/deps | sort -u)
 cp -L /lib64/ld-linux-x86-64.so.2 "$root/lib64/"
+python3 -I sources.py install
 cd "$root"
 sha256sum bin/* lib/* lib64/* etc/osmos.json > "$licenses/SHA256SUMS"
+python3 -I /src/inventory.py "$licenses" > "$licenses/sbom.cdx.json"

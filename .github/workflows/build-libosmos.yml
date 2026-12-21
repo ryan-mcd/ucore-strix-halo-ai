@@ -6,24 +6,36 @@ on:
     paths:
       - "workloads/libosmos/**"
       - ".github/workflows/build-libosmos.yml"
-      - "tests/test_libosmos.py"
+      - ".github/workflows/publish.yml"
+      - ".github/workflows/validate.yml"
+      - "!workloads/libosmos/install.py"
+      - "!**/*.md"
   pull_request:
     paths:
       - "workloads/libosmos/**"
       - ".github/workflows/build-libosmos.yml"
+      - ".github/workflows/publish.yml"
+      - ".github/workflows/validate.yml"
       - "tests/test_libosmos.py"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   validate:
     uses: ./.github/workflows/validate.yml
 
   build:
+    needs: validate
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      artifact-id: ${{ steps.artifact.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -32,7 +44,7 @@ jobs:
       - name: Prepare hosted runner for the ROCm SDK
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends podman uidmap
+          sudo apt-get install --yes --no-install-recommends podman uidmap skopeo jq
           if [[ $(df --output=avail -BG "$HOME" | tail -1 | tr -dc '0-9') -lt 24 ]]; then
             sudo rm -rf /usr/local/lib/android/sdk /usr/share/dotnet
           fi
@@ -45,10 +57,14 @@ jobs:
           set -euo pipefail
           id=$(podman create --network=none localhost/ai-box-libosmos:0.34.3)
           podman cp "$id:/usr/share/licenses" "$RUNNER_TEMP/notices"
+          podman cp "$id:/usr/share/sources" "$RUNNER_TEMP/sources"
           podman rm "$id"
+          cd "$RUNNER_TEMP"
+          jq -r 'to_entries[] | select(.key | contains("LICENSE") | not) | "\(.value.sha256)  sources/\(.key)"' notices/sources.json | sha256sum -c -
+          cd "$GITHUB_WORKSPACE"
           python3 workloads/libosmos/inventory.py "$RUNNER_TEMP/notices" > "$RUNNER_TEMP/sbom.cdx.json"
+          cmp "$RUNNER_TEMP/sbom.cdx.json" "$RUNNER_TEMP/notices/sbom.cdx.json"
 
-      # Distribution of the runtime requires separate corresponding-source review.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: libosmos-review-${{ github.sha }}
@@ -57,3 +73,75 @@ jobs:
             ${{ runner.temp }}/notices/
           if-no-files-found: error
           retention-days: 14
+
+      - name: Export and inspect candidate
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/libosmos-image"
+          cd "$RUNNER_TEMP/libosmos-image"
+          podman save --format oci-archive --output image.tar "localhost/ai-box-libosmos:0.34.3"
+          skopeo inspect --config "oci-archive:$PWD/image.tar" > config.json
+          jq --exit-status --arg revision "$GITHUB_SHA" \
+            '.os == "linux" and .architecture == "amd64" and .config.Labels["org.opencontainers.image.revision"] == $revision' \
+            config.json
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-libosmos"
+          jq -n --arg image "$image" --arg sha "$GITHUB_SHA" --arg date "$(date -u +%Y%m%d)" \
+            '{tags: [($image + ":latest"), ($image + ":latest-" + $date), ($image + ":sha-" + $sha)]}' > metadata.json
+          sha256sum image.tar > image.tar.sha256
+
+      - name: Upload candidate
+        id: artifact
+        if: github.event_name != 'pull_request' && github.actor != 'dependabot[bot]' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libosmos-image-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/libosmos-image/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    name: Sign and promote
+    needs: build
+    if: github.event_name != 'pull_request' && github.actor != 'dependabot[bot]' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    uses: ./.github/workflows/publish.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      artifact-id: ${{ needs.build.outputs.artifact-id }}
+      target: libosmos
+    secrets:
+      SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
+
+  verify:
+    name: Verify ${{ needs.publish.outputs.digest }}
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Install container tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends podman uidmap
+
+      - name: Pull the signed digest and smoke-test both executables
+        env:
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          REGISTRY_PASSWORD: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-libosmos@$DIGEST"
+          auth="$RUNNER_TEMP/ghcr.json"
+          trap 'rm -f "$auth"' EXIT
+          printf '%s' "$REGISTRY_PASSWORD" | podman login --authfile "$auth" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          podman pull --authfile "$auth" "$image"
+          test "$(podman image inspect --format '{{.Digest}}' "$image")" = "$DIGEST"
+          for binary in osmos-serve osmos-api; do
+            podman run --rm --pull=never --network=none --read-only --cap-drop=all --security-opt=no-new-privileges \
+              --entrypoint="/bin/$binary" "$image" --version
+          done
