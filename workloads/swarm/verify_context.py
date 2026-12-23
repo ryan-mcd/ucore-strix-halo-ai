@@ -29,4 +29,4 @@ def check(key, repeats, stream):
 if __name__ == '__main__':
     key = (Path.home() / '.config/ai-box/bifrost/client-key').read_text().strip()
     check(key, 4000, False)
-    check(key, 66560, True)
+    check(key, swarm.WORKER_CONTEXT + 1024, True)

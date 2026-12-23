@@ -103,14 +103,14 @@ class GufoWorkload(unittest.TestCase):
         for name in ('qwen4-35b-a3b', 'inkling-2-mini'):
             self.assertEqual((models[name]['context'], models[name]['sessions']), (1048576, 2))
         native = launcher.select_profile(models, launcher.QWEN, None)
-        worker = launcher.select_profile(models, launcher.WORKER, 10)
-        self.assertEqual((worker['context'], worker['sessions']), (65536, 10))
+        worker = launcher.select_profile(models, launcher.WORKER, 4)
+        self.assertEqual((worker['context'], worker['sessions']), (262144, 4))
         self.assertEqual((native['context'], native['sessions']), (1048576, 2))
         self.assertEqual(worker['files'], native['files'])
         args = launcher.engine_command(launcher.WORKER, 10001, worker, profiles['runtime'], Path('/var/models/llm'))
         self.assertIn('/var/models/llm/qwen4-35b-a3b:/models:ro,Z', args)
         self.assertEqual(args[args.index('--served-model-name') + 1], launcher.WORKER)
-        for name, count in [(launcher.WORKER, None), (launcher.WORKER, 22), (launcher.QWEN, 10)]:
+        for name, count in [(launcher.WORKER, None), (launcher.WORKER, 5), (launcher.QWEN, 10)]:
             with self.assertRaises(ValueError):
                 launcher.select_profile(models, name, count)
 

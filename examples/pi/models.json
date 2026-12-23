@@ -78,7 +78,7 @@
             "text"
           ],
           "contextWindow": 1048576,
-          "maxTokens": 16384,
+          "maxTokens": 32768,
           "samplingParams": {
             "reasoning_effort": "high"
           }
@@ -106,7 +106,7 @@
             "text"
           ],
           "contextWindow": 1048576,
-          "maxTokens": 16384
+          "maxTokens": 32768
         },
         {
           "id": "local-swarm/nemochonk-muse-swarm",
@@ -116,7 +116,7 @@
             "text"
           ],
           "contextWindow": 1048576,
-          "maxTokens": 16384
+          "maxTokens": 32768
         }
       ]
     },
@@ -197,7 +197,7 @@
             "text"
           ],
           "contextWindow": 1048576,
-          "maxTokens": 16384,
+          "maxTokens": 32768,
           "samplingParams": {
             "reasoning_effort": "high"
           }
@@ -225,7 +225,7 @@
             "text"
           ],
           "contextWindow": 1048576,
-          "maxTokens": 16384
+          "maxTokens": 32768
         },
         {
           "id": "local-swarm/nemochonk-muse-swarm",
@@ -235,7 +235,7 @@
             "text"
           ],
           "contextWindow": 1048576,
-          "maxTokens": 16384
+          "maxTokens": 32768
         }
       ]
     }

@@ -90,7 +90,8 @@ def configure(activate, slots=None, muse_slots=None):
         raise ValueError('Install the host helpers supporting the separate swarm worker first')
     profiles = json.loads(llama_swap.private_read(gufo), object_pairs_hook=bifrost.unique_fields)
     if slots is None:
-        slots = new[cat]['models'].get(WORKER_ID, {}).get('concurrencyLimit', DEFAULT_SLOTS)
+        # Migrate the old ten-slot worker, retaining smaller operator limits.
+        slots = min(SLOTS, new[cat]['models'].get(WORKER_ID, {}).get('concurrencyLimit', DEFAULT_SLOTS))
     pair(new[cat], profiles, route, slots)
     if muse_slots is not None:
         if getattr(bifrost, 'MUSE_WORKER', None) != MUSE_ID:

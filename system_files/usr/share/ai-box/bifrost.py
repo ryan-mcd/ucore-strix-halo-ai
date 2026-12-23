@@ -161,9 +161,12 @@ def configuration(port=None, providers=None, speech=False, remotes=None, swarm=F
         routes, grants = provider_config(port, providers)
     # The fixed-batch CLI also uses local-chat without the optional adapter.
     # Network deadlines apply to every model sharing a provider.
-    if 'local-chat' in routes and MUSE_WORKER in routes['local-chat']['keys'][0]['models']:
-        routes['local-chat']['network_config'].update(
-            default_request_timeout_in_seconds=7200, stream_idle_timeout_in_seconds=3600)
+    paired = 'local-agent' in routes and SWARM_WORKER in routes['local-agent']['keys'][0]['models']
+    muse = 'local-chat' in routes and MUSE_WORKER in routes['local-chat']['keys'][0]['models']
+    for name in ('local-agent', 'local-chat'):
+        if name in routes and (paired or (name == 'local-chat' and muse)):
+            routes[name]['network_config'].update(
+                default_request_timeout_in_seconds=7200, stream_idle_timeout_in_seconds=3600)
     if remotes is not None:
         if not isinstance(remotes, dict) or not remotes:
             raise ValueError('Expected at least one remote provider')
@@ -211,7 +214,7 @@ def configuration(port=None, providers=None, speech=False, remotes=None, swarm=F
             'local-swarm': {'models': swarm_models,
                             'requests': ['chat_completion', 'chat_completion_stream']}},
             credential='env.AI_BOX_SWARM_KEY')
-        if MUSE_SWARM in swarm_models:
+        if paired or MUSE_SWARM in swarm_models:
             # Allow a minute beyond the adapter's three-hour deadline.
             api['local-swarm']['network_config'].update(
                 default_request_timeout_in_seconds=10860, stream_idle_timeout_in_seconds=3600)

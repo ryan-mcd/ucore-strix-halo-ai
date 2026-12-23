@@ -26,9 +26,9 @@ def asset_model(model):
 def select_profile(models, model, worker_sessions):
     profile = gufo_profiles.select(models, [asset_model(model)])[asset_model(model)]
     if model == WORKER:
-        if type(worker_sessions) is not int or not 1 <= worker_sessions <= 21:
-            raise ValueError('Expected 1–21 Qwen4 swarm sessions')
-        return dict(profile, context=65536, sessions=worker_sessions)
+        if type(worker_sessions) is not int or not 1 <= worker_sessions <= 4:
+            raise ValueError('Expected 1–4 Qwen4 swarm sessions')
+        return dict(profile, context=262144, sessions=worker_sessions)
     if worker_sessions is not None:
         raise ValueError('Worker settings apply only to the Qwen4 swarm route')
     return profile

@@ -32,11 +32,11 @@ class SwarmRoute(unittest.TestCase):
         route = json.loads((ROOT / 'examples/routes/swap-only.json').read_text())
         catalog = json.loads((ROOT / 'examples/ai-box/llama-swap/config.json').read_text())
         profile = json.loads((ROOT / 'workloads/gufo/profiles/qwen4-35b-a3b.json').read_text())
-        configure.pair(catalog, {'models': {swarm.QWEN: profile, swarm.NEMO: NEMO_PROFILE}}, route, slots=8)
+        configure.pair(catalog, {'models': {swarm.QWEN: profile, swarm.NEMO: NEMO_PROFILE}}, route, slots=3)
         for slots in (4, 4, 3):
             configure.add_muse(catalog, route, slots)
             self.assertEqual(swarm.muse_limit(catalog), slots)
-            self.assertEqual(catalog['models'][swarm.WORKER_ID]['concurrencyLimit'], 8)
+            self.assertEqual(catalog['models'][swarm.WORKER_ID]['concurrencyLimit'], 3)
             self.assertEqual(catalog['alternateWorker'], swarm.MUSE_ID)
             self.assertIn(f'--worker-slots {slots}', catalog['models'][swarm.MUSE_ID]['cmd'])
             llama_swap.render(dict(route, swarm=True), catalog, 'test')
@@ -46,9 +46,9 @@ class SwarmRoute(unittest.TestCase):
             chat = providers['local-chat']['network_config']
             self.assertEqual(chat['default_request_timeout_in_seconds'], 7200)
             self.assertEqual(chat['stream_idle_timeout_in_seconds'], 3600)
-            self.assertEqual(providers['local-agent']['network_config']['default_request_timeout_in_seconds'], 600)
+            self.assertEqual(providers['local-agent']['network_config']['default_request_timeout_in_seconds'], 7200)
         outer = config['providers']['local-swarm']['network_config']
-        self.assertEqual(outer['default_request_timeout_in_seconds'], swarm.OSMOS_DEADLINE + 60)
+        self.assertEqual(outer['default_request_timeout_in_seconds'], swarm.SWARM_DEADLINE + 60)
         self.assertEqual(outer['stream_idle_timeout_in_seconds'], 3600)
         general, internal = config['governance']['virtual_keys']
         def grants(client):
@@ -98,6 +98,11 @@ class SwarmRoute(unittest.TestCase):
             config = json.loads((cfg / 'bifrost/config.json').read_text())
             self.assertNotIn(api.MODEL, catalog['models'])
             provider = config['providers']['local-swarm']
+            self.assertEqual(provider['network_config']['default_request_timeout_in_seconds'], 10860)
+            for name in ('local-chat', 'local-agent'):
+                network = config['providers'][name]['network_config']
+                self.assertEqual(network['default_request_timeout_in_seconds'], 7200)
+                self.assertEqual(network['stream_idle_timeout_in_seconds'], 3600)
             self.assertEqual(provider['network_config']['base_url'], f'http://127.0.0.1:{api.PORT}')
             self.assertEqual(provider['keys'][0]['models'], [api.MODEL])
             self.assertEqual(provider['keys'][0]['value'], 'env.AI_BOX_SWARM_KEY')
@@ -229,8 +234,8 @@ class SwarmHTTP(unittest.TestCase):
         first, last = [c.args[1] for c in gateway.call_args_list]
         self.assertEqual(first['reasoning_effort'], 'high')
         self.assertEqual(last['reasoning_effort'], 'high')
-        self.assertEqual(api.MAX_OUTPUT, 16384)
-        self.assertTrue(all(c.args[3] == 8192 for c in worker.call_args_list))
+        self.assertEqual(api.MAX_OUTPUT, 32768)
+        self.assertTrue(all(c.args[3] == 16384 for c in worker.call_args_list))
         self.assertEqual(first['messages'], last['messages'][:3])
         self.assertEqual(first['tools'], last['tools'])
         self.assertIn('FIRST', first['messages'][0]['content'])
@@ -262,7 +267,7 @@ class SwarmHTTP(unittest.TestCase):
 
     def test_libosmos_large_unicode_sections_and_four_full_worker_budgets(self):
         self.server.profiles[api.MUSE_MODEL] = (4, swarm.MUSE_WORKER)
-        source = '🙂' * (244928 // 4)
+        source = '🙂' * (236736 // 4)
         text = source * 4
         body = dict(self.body, model=api.MUSE_MODEL, stream=False,
                     messages=[dict(role='user', content=text)])
@@ -279,7 +284,7 @@ class SwarmHTTP(unittest.TestCase):
             self.assertLessEqual(len(c.args[2].encode()) + c.args[3], 262144)
             self.assertGreater(c.kwargs['timeout'], 7200)
         for c in gateway.call_args_list:
-            self.assertLessEqual(c.args[2], swarm.OSMOS_DEADLINE)
+            self.assertLessEqual(c.args[2], swarm.SWARM_DEADLINE)
             self.assertGreater(c.args[2], 7200)
 
     def test_synthesis_only_and_usage(self):
@@ -301,7 +306,9 @@ class SwarmHTTP(unittest.TestCase):
             for c in gateway.call_args_list:
                 key, req, remaining = c.args
                 self.assertEqual(key, 'internal')
-                self.assertLessEqual(remaining, 580)
+                self.assertLessEqual(remaining, swarm.SWARM_DEADLINE)
+                self.assertGreater(remaining, 7200)
+                self.assertEqual(req['reasoning_budget_tokens'], 97)
                 self.assertEqual(req['model'], swarm.PLANNER)
                 self.assertEqual(req['max_tokens'], 130)
                 self.assertEqual(req['messages'][0], body['messages'][0])
@@ -482,10 +489,42 @@ class SwarmHTTP(unittest.TestCase):
                     self.assertEqual(self.send(body)[0], 502)
             worker.assert_not_called()
 
-    def test_adaptive_limits_and_no_redelegation_after_client_write(self):
-        self.assertEqual(coordinator.capacity(21, ['short']), 10)
-        self.assertEqual(coordinator.capacity(3, ['short']), 3)
-        self.assertEqual(coordinator.capacity(10, ['x' * 48320]), 6)
+    def test_four_worker_limit_even_with_stale_router_and_extra_params(self):
+        self.server.profiles[api.MODEL] = (10, swarm.WORKER)
+        body = dict(self.body, stream=False, max_tokens=100000, reasoning_budget_tokens=1)
+        with patch.object(swarm, 'exchange', return_value=reply('ok')) as gateway:
+            self.assertEqual(self.send(body)[0], 200)
+        req = gateway.call_args.args[1]
+        self.assertEqual(req['max_tokens'], 32768)
+        self.assertEqual(req['reasoning_budget_tokens'], 24576)
+        schema = req['tools'][-1]['function']['parameters']
+        self.assertEqual(schema['properties']['assignments']['maxItems'], 4)
+
+    def test_shell_discovery_is_retried_once_without_another_batch(self):
+        plan = delegation([dict(section=1, task='review')])
+        body = dict(self.body, stream=False, tools=[tool('bash'), tool('write')])
+        for command in ['which ai_box_delegate', "compgen -c | grep -i 'delegate|ai_box'"]:
+            lookup = call('bash', args=json.dumps(dict(command=command)))
+            turns = [reply(calls=[plan]), reply(calls=[lookup]), reply(calls=[call('write')])]
+            with self.subTest(command=command), patch.object(swarm, 'exchange', side_effect=turns) as gateway, \
+                    patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as worker:
+                status, payload = self.send(body)
+                self.assertEqual(status, 200)
+                self.assertNotIn(b'command', payload)
+                self.assertIn(b'call_sw_', payload)
+                self.assertEqual(gateway.call_args.args[1]['tools'], body['tools'])
+                worker.assert_called_once()
+                assistant = json.loads(payload)['choices'][0]['message']
+                ident = assistant['tool_calls'][0]['id']
+                tail = [assistant, dict(role='tool', content='ok', tool_call_id=ident)]
+                gateway.side_effect = [reply(calls=[lookup]), reply(calls=[lookup])]
+                self.assertEqual(self.send(dict(body, messages=body['messages'] + tail))[0], 502)
+                self.assertEqual(gateway.call_count, 5)
+                worker.assert_called_once()
+        self.assertFalse(coordinator.delegation_probe(
+            call('bash', args=json.dumps(dict(command='grep ai_box_delegate coordinator.py')))))
+
+    def test_no_redelegation_after_client_write(self):
         plan = delegation([dict(section=1, task='review')])
         body = dict(self.body, tools=[tool('write')], stream=False)
         turns = [reply(calls=[plan]), reply(calls=[call('write')]), reply('done'), reply('ok')]
@@ -499,6 +538,7 @@ class SwarmHTTP(unittest.TestCase):
             self.assertEqual(gateway.call_args.args[1]['tools'], [tool('write')])
             replay = gateway.call_args.args[1]['messages']
             self.assertEqual(replay[-2]['content'], coordinator.RECEIPT)
+            self.assertIn('server confirms', replay[0]['content'])
             self.assertEqual(replay[-1]['content'], 'saved')
             self.assertNotIn('text only', str(replay))
             body['messages'] += [dict(role='user', content='Next task')]

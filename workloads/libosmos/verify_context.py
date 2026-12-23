@@ -22,7 +22,7 @@ NEMO = 'ai-box-gufo-' + io_report.NEMO
 
 def request(pid, path, body=None):
     args = ['podman', 'unshare', 'nsenter', f'--net=/proc/{pid}/ns/net',
-            'curl', '--noproxy', '*', '--silent', '--fail', '--max-time', str(swarm.OSMOS_CALL_TIMEOUT),
+            'curl', '--noproxy', '*', '--silent', '--fail', '--max-time', str(swarm.CALL_TIMEOUT),
             '-H', 'Content-Type: application/json', f'http://127.0.0.1:{PORT}/{path}']
     if body:
         args.extend(['--data-binary', '@-'])
@@ -59,7 +59,7 @@ def verify(container, nemo_pid, context, *, key=None):
                     max_tokens=384, temperature=0, reasoning_effort='low')
         barrier.wait()
         if key:
-            with swarm.exchange(key, body, swarm.OSMOS_CALL_TIMEOUT) as stream:
+            with swarm.exchange(key, body, swarm.CALL_TIMEOUT) as stream:
                 response = json.load(stream)
         else:
             response = request(pid, 'v1/chat/completions', body)

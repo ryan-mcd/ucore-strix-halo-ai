@@ -16,6 +16,28 @@ with patch.object(sys, 'path', [str(ROOT / 'workloads/swarm'), *sys.path]):
 
 
 class Swarm(unittest.TestCase):
+    def test_budget_reserves_answer_space_and_is_only_forwarded_to_gufo(self):
+        for model in (swarm.PLANNER, swarm.WORKER, swarm.MUSE_WORKER):
+            for limit in (1, 128, 32768):
+                body = swarm.generation(model, limit)
+                with self.subTest(model=model, limit=limit), patch.object(
+                        swarm.urllib.request, 'build_opener') as build:
+                    swarm.exchange('dummy', body, 30)
+                    req = build.return_value.open.call_args.args[0]
+                    flag = req.get_header('X-bf-passthrough-extra-params')
+                    if model == swarm.MUSE_WORKER:
+                        self.assertIsNone(flag)
+                        self.assertNotIn('reasoning_budget_tokens', body)
+                    else:
+                        self.assertEqual(flag, 'true')
+                        self.assertEqual(body['reasoning_budget_tokens'],
+                                         min(limit * 3 // 4, 24576 if model == swarm.PLANNER else 12288))
+
+    def test_worker_section_boundaries(self):
+        for context, size in [(swarm.WORKER_CONTEXT, 236736), (swarm.MUSE_FALLBACK_CONTEXT, 40128)]:
+            chunks = swarm.sections('x' * (size + 1), swarm.WORKER_OUTPUT, context)
+            self.assertEqual(list(map(len, chunks)), [size, 1])
+
     def test_high_reasoning_on_all_internal_routes(self):
         response = dict(choices=[dict(message=dict(content='ok'), finish_reason='stop')],
                         usage=dict(prompt_tokens=2, completion_tokens=3))
@@ -26,7 +48,9 @@ class Swarm(unittest.TestCase):
                 swarm.complete('dummy', model, 'test', limit)
                 body = exchange.call_args.args[1]
                 self.assertEqual(body['reasoning_effort'], 'high')
-                self.assertEqual(body['max_tokens'], 16384 if model == swarm.PLANNER else 8192)
+                self.assertEqual(body['max_tokens'], 32768 if model == swarm.PLANNER else 16384)
+                self.assertEqual(body.get('reasoning_budget_tokens'),
+                                 {swarm.PLANNER: 24576, swarm.WORKER: 12288}.get(model))
                 if model == swarm.PLANNER:
                     self.assertEqual([m['role'] for m in body['messages']], ['user'])
                 else:
@@ -43,7 +67,7 @@ class Swarm(unittest.TestCase):
         self.assertEqual(run.call_args.args[0], task)
 
     def test_sections_preserve_unicode_and_worker_budget(self):
-        task = '🙂🍏漢字' * 11000 + '\n' + 'y' * 70000
+        task = '🙂🍏漢字' * 21000 + '\n' + 'y' * 70000
         for tokens in (32, 512, 2048, swarm.WORKER_OUTPUT):
             chunks = swarm.sections(task, tokens)
             self.assertEqual(''.join(chunks), task)
@@ -61,9 +85,9 @@ class Swarm(unittest.TestCase):
             marker.write_text('a' * 64)
             self.assertEqual(swarm.worker_context(worker, 4), 262144)
             self.assertEqual(swarm.worker_context(worker, 3), 65536)
-            self.assertEqual(swarm.worker_context(swarm.WORKER, 4), 65536)
+            self.assertEqual(swarm.worker_context(swarm.WORKER, 4), 262144)
             args = ['swarm', '--engine', 'muse', '--workers', '1']
-            source = 'x' * 244928
+            source = 'x' * 236736
             meta = dict(truncated=False, output_tokens=1)
             with patch.object(sys, 'argv', args), patch.object(sys, 'stdin', io.StringIO(source)), \
                     patch.object(swarm, 'worker_limit', return_value=4), \
@@ -80,7 +104,7 @@ class Swarm(unittest.TestCase):
         for bad in ('0: first', '20: second', 'wrong', '1: '):
             with patch.object(swarm, 'complete', return_value=(json.dumps(['1: read', bad]), {})) as ask:
                 with self.assertRaises(ValueError):
-                    swarm.run('x' * 80000, 2, 512, ask)
+                    swarm.run('x' * 300000, 2, 512, ask)
                 ask.assert_called_once()
 
     def test_gateway_budget_counts_encoded_body(self):
@@ -91,12 +115,12 @@ class Swarm(unittest.TestCase):
 
     def test_worker_limit_tracks_the_installed_router(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)):
-            self.assertEqual(swarm.worker_limit(), 10)
+            self.assertEqual(swarm.worker_limit(), 4)
             catalog = Path(tmp) / '.config/ai-box/llama-swap/config.json'
             catalog.parent.mkdir(parents=True)
             for slots in (3, 10, 21):
                 catalog.write_text(json.dumps({'models': {swarm.WORKER_ID: {'concurrencyLimit': slots}}}))
-                self.assertEqual(swarm.worker_limit(), slots)
+                self.assertEqual(swarm.worker_limit(), min(4, slots))
 
     def test_cli_selects_installed_muse_pool_and_rejects_excess(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)), \
@@ -145,15 +169,17 @@ class Swarm(unittest.TestCase):
         self.assertEqual(catalog['models'][swarm.NEMO]['ttl'], 0)
         self.assertNotIn('concurrencyLimit', catalog['models'][swarm.QWEN])
         alias = catalog['models'][swarm.WORKER_ID]
-        self.assertEqual(alias['concurrencyLimit'], 10)
-        self.assertIn('--worker-sessions 10', alias['cmd'])
+        self.assertEqual(alias['concurrencyLimit'], 4)
+        self.assertIn('--worker-sessions 4', alias['cmd'])
         self.assertIn(swarm.WORKER_ID, route['providers']['local-agent']['models'])
         self.assertEqual((worker['sessions'], worker['context']), (2, 1048576))
         original = copy.deepcopy((catalog, profiles, route))
         configure.pair(catalog, profiles, route)
         self.assertEqual((catalog, profiles, route), original)
-        configure.pair(catalog, profiles, route, slots=8)
-        self.assertEqual(catalog['models'][swarm.WORKER_ID]['concurrencyLimit'], 8)
+        with self.assertRaises(ValueError):
+            configure.pair(catalog, profiles, route, slots=5)
+        configure.pair(catalog, profiles, route, slots=3)
+        self.assertEqual(catalog['models'][swarm.WORKER_ID]['concurrencyLimit'], 3)
         self.assertEqual(worker['sessions'], 2)
         catalog['models'][swarm.WORKER_ID]['cmd'] = 'other'
         with self.assertRaises(ValueError):

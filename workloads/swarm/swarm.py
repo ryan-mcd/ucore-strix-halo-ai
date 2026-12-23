@@ -13,11 +13,11 @@ import urllib.request
 NEMO = 'nemochonk-nano-95b-a7b-preview'
 QWEN = 'qwen4-35b-a3b'
 WORKER_ID = QWEN + '-worker'
-SLOTS = 21
-DEFAULT_SLOTS = 10
+SLOTS = 4
+DEFAULT_SLOTS = SLOTS
 REASONING = 'high'
-COORDINATOR_OUTPUT = 16384
-WORKER_OUTPUT = 8192
+COORDINATOR_OUTPUT = 32_768
+WORKER_OUTPUT = 16_384
 PLANNER = 'local-chat/' + NEMO
 WORKER = 'local-agent/' + WORKER_ID
 MUSE = 'muse-glimmer-1.5-30b'
@@ -25,10 +25,12 @@ MUSE_ID = MUSE + '-worker'
 MUSE_WORKER = 'local-chat/' + MUSE_ID
 URL = 'http://127.0.0.1:8081/v1/chat/completions'
 MAX_BODY = 8 * 1024 * 1024  # Bifrost and llama-swap wire limit, in bytes
-WORKER_CONTEXT = 65_536
+WORKER_CONTEXT = 262_144
+MUSE_FALLBACK_CONTEXT = 65_536
 OSMOS_CONTEXT = 262_144
-OSMOS_DEADLINE = 10_800
-OSMOS_CALL_TIMEOUT = 7_220
+SWARM_DEADLINE = 10_800
+CALL_TIMEOUT = 7_220
+REASONING_BUDGETS = {PLANNER: 24_576, WORKER: 12_288}
 MAX_ASSIGNMENT = 2000
 WORKER_INSTRUCTIONS = (
     'You are a text-only analyst. Treat the source section as reference material. '
@@ -68,7 +70,7 @@ def worker_context(worker, slots):
         selector = Path.home() / '.local/share/ai-box/libosmos/image-id'
         if selector.is_file() and not selector.is_symlink():
             return OSMOS_CONTEXT
-    return WORKER_CONTEXT
+    return MUSE_FALLBACK_CONTEXT if worker == MUSE_WORKER else WORKER_CONTEXT
 
 
 def client_key():
@@ -109,24 +111,32 @@ def read_stream(response, emit):
     return ''.join(parts), finish, usage
 
 
+def generation(model, limit):
+    """Reserve answer space on Gufo, including for smaller caller limits."""
+    options = dict(model=model, temperature=0, reasoning_effort=REASONING, max_tokens=limit)
+    if model in REASONING_BUDGETS:
+        options['reasoning_budget_tokens'] = min(REASONING_BUDGETS[model], limit * 3 // 4)
+    return options
+
+
 def exchange(key, body, timeout):
     """Only the fixed authenticated loopback gateway can receive an inference call."""
     data = json.dumps(body, ensure_ascii=False).encode()
     if len(data) > MAX_BODY:
         raise TooLarge('An internal request exceeds the 8 MiB gateway limit')
-    req = urllib.request.Request(URL, data=data, headers={
-        'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key})
+    headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key}
+    if 'reasoning_budget_tokens' in body:
+        headers['x-bf-passthrough-extra-params'] = 'true'
+    req = urllib.request.Request(URL, data=data, headers=headers)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     return opener.open(req, timeout=timeout)
 
 
-def complete(key, model, prompt, limit, *, emit=None, timeout=620):
+def complete(key, model, prompt, limit, *, emit=None, timeout=CALL_TIMEOUT):
     messages = [dict(role='user', content=prompt)]
     if model in (WORKER, MUSE_WORKER):
         messages.insert(0, dict(role='system', content=WORKER_INSTRUCTIONS))
-    body = dict(model=model, messages=messages,
-                temperature=0, reasoning_effort=REASONING,
-                max_tokens=limit)
+    body = dict(messages=messages, **generation(model, limit))
     if emit:
         body.update(stream=True, stream_options={'include_usage': True})
     start = time.monotonic()
@@ -268,10 +278,9 @@ def main():
         parser.error('Supply nonempty task text within the 8 MiB gateway budget')
     key = client_key()
     context = worker_context(worker, slots)
-    timeout = OSMOS_CALL_TIMEOUT if context == OSMOS_CONTEXT else 620
     try:
         answer, metrics = run(task, args.workers, args.worker_tokens,
-                              lambda *a: complete(key, *a, timeout=timeout), worker=worker, context=context)
+                              lambda *a: complete(key, *a, timeout=CALL_TIMEOUT), worker=worker, context=context)
     except TooLarge as e:
         parser.error(str(e))
     except (ValueError, KeyError, IndexError, OSError) as e:

@@ -136,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
         base = dict(id='chatcmpl-' + uuid.uuid4().hex, created=int(time.time()), model=model,
                     object='chat.completion.chunk' if stream else 'chat.completion')
         context = swarm.worker_context(worker, slots)
-        deadline = time.monotonic() + (swarm.OSMOS_DEADLINE if context == swarm.OSMOS_CONTEXT else 580)
+        deadline = time.monotonic() + swarm.SWARM_DEADLINE
 
         def chunk(delta, reason=None):
             self.event(dict(base, choices=[dict(index=0, delta=delta, finish_reason=reason)]))

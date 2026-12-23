@@ -102,7 +102,7 @@ def check_tool(client, body, message, finish, expected):
     result = dict(fixture['messages'][-1], tool_call_id=call['id'])
     replay = dict(body, stream=False, messages=[*body['messages'], dict(role='assistant', **message), result])
     del replay['stream_options']
-    with swarm.exchange(client, replay, 620) as response:
+    with swarm.exchange(client, replay, swarm.SWARM_DEADLINE + 60) as response:
         followup = json.load(response)['choices'][0]
     checks.update(stopped=followup['finish_reason'] == 'stop',
                   exact_label=(followup['message'].get('content') or '').strip() == 'COBALT57',
@@ -114,7 +114,7 @@ def check(group, padding=0, sample='', case='review'):
     client_tool = case in ('lookup', 'combined')
     muse = group == 'muse'
     worker = swarm.MUSE_WORKER if muse else swarm.WORKER
-    count = min(4 if muse else 10, swarm.worker_limit(worker))
+    count = swarm.worker_limit(worker)
     if not count or (client_tool and count < 2):
         raise ValueError('Worker group is not configured')
     cfg = Path.home() / '.config/ai-box'
@@ -155,7 +155,7 @@ def check(group, padding=0, sample='', case='review'):
         if text.strip() and not visible:
             visible.append(time.monotonic() - start)
 
-    with swarm.exchange(client, body, swarm.OSMOS_DEADLINE + 60 if muse else 620) as response:
+    with swarm.exchange(client, body, swarm.SWARM_DEADLINE + 60) as response:
         message, finish, usage = coordinator.read_reply(response, emit)
     elapsed = time.monotonic() - start
     final = counters()

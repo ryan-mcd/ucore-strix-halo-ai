@@ -95,7 +95,7 @@ class OperatorExamples(unittest.TestCase):
                 self.assertIn(name, providers[provider]['keys'][0]['models'])
                 if provider != 'local-agent':
                     self.assertEqual(entry['input'], ['text'])
-                    self.assertEqual(entry['maxTokens'], 16384)
+                    self.assertEqual(entry['maxTokens'], 32768 if name.startswith('nemochonk-') else 16384)
                     self.assertEqual(entry['reasoning'], provider == 'local-chat')
                     if name == 'nemochonk-nano-95b-a7b-preview':
                         self.assertEqual(entry['samplingParams']['reasoning_effort'], 'high')

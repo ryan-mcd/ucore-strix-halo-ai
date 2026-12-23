@@ -15,16 +15,16 @@ providers:
         reasoning: false
         input: [text]
         contextWindow: 1048576
-        maxTokens: 16384
+        maxTokens: 32768
       - id: local-swarm/nemochonk-muse-swarm
         name: NemoChonk Swarm (Muse Glimmer workers)
         reasoning: false
         input: [text]
         contextWindow: 1048576
-        maxTokens: 16384
+        maxTokens: 32768
       - id: local-chat/nemochonk-nano-95b-a7b-preview
         name: NemoChonk Nano 95B A7B
         reasoning: true
         input: [text]
         contextWindow: 1048576
-        maxTokens: 16384
+        maxTokens: 32768
