@@ -1,6 +1,8 @@
 """Stateless OpenAI tool turns and one optional batch of text-only workers."""
+import hmac
 import json
 import re
+import secrets
 import time
 import uuid
 
@@ -8,6 +10,10 @@ import swarm
 
 DELEGATE = 'ai_box_delegate'
 AFTER_BATCH = 'call_sw_'
+# Process-local, independent of Bifrost credentials. No conversation store.
+_RECEIPT_KEY = secrets.token_bytes(32)
+RECEIPT = ('I already requested ai_box_delegate and received its worker reports for this turn. '
+           'I am now requesting the next client tool.')
 WORKER_OUTPUT = swarm.WORKER_OUTPUT
 NAME = re.compile(r'[A-Za-z0-9_-]{1,64}')
 
@@ -58,6 +64,36 @@ def checked_call(call):
     except (ValueError, RecursionError):
         raise ValueError('Expected JSON object arguments') from None
     return dict(id=ident, type='function', function=dict(name=name, arguments=args))
+
+
+def batch_ids(worker, prefix, calls, nonce):
+    """Bind the complete ordered client call set to its swarm and conversation."""
+    functions = [[function_name(call), json.loads(call['function']['arguments'])] for call in calls]
+    payload = json.dumps([worker, prefix, functions, nonce], sort_keys=True,
+                         separators=(',', ':'), ensure_ascii=False).encode()
+    tag = hmac.digest(_RECEIPT_KEY, payload, 'sha256')[:16].hex()
+    return [f'{AFTER_BATCH}{nonce}_{tag}_{i}' for i in range(len(calls))]
+
+
+def resume_batch(messages, worker):
+    """Restore the private stage only on a verified replay in this user turn."""
+    for i in range(len(messages) - 1, -1, -1):
+        message = messages[i]
+        if message['role'] == 'user':
+            break
+        calls = message.get('tool_calls', [])
+        if not any(call['id'].startswith(AFTER_BATCH) for call in calls):
+            continue
+        # Old, expired or modified IDs can suppress work, never assert completion.
+        match = re.fullmatch(r'call_sw_([0-9a-f]{16})_[0-9a-f]{32}_0', calls[0]['id'])
+        if match:
+            expected = batch_ids(worker, messages[:i], calls, match[1])
+            if all(hmac.compare_digest(call['id'].encode(), ident.encode())
+                   for call, ident in zip(calls, expected)):
+                text = message['content'] or ''
+                messages[i] = dict(message, content=(text + '\n' if text else '') + RECEIPT)
+        return True
+    return False
 
 
 def history(messages):
@@ -138,7 +174,8 @@ def delegation_tool(count, sections):
         'Delegate independent text analysis in parallel to workers. Use once for '
         'multi-part reviews, independent checks or explicit delegation requests. '
         'Answer simple questions directly. Use client tools directly to read or change files. '
-        'Workers have no tools. Never combine delegation with another call. '
+        'Assign analysis only. Keep tool use, delegation and final response formatting '
+        'with the coordinator. Never combine delegation with another call. '
         f'Give 1 to {count} distinct self-contained assignments, one per worker.')
     description += (' Each assignment is an object with task (text) and section (integer). '
                     'Use section 1 unless numbered sections appear in the source. '
@@ -205,15 +242,11 @@ def generate(key, messages, tools, choice, parallel, slots, limit, deadline, emi
         return seconds
 
     required = choice == 'required' or isinstance(choice, dict)
-    # A client echoes IDs even when it omits the assistant's prose. This hint
-    # can only suppress extra work. Never use it to authorize a call.
-    already_delegated = False
-    for m in reversed(messages):
-        if m['role'] == 'user':
-            break
-        if m.get('tool_call_id', '').startswith(AFTER_BATCH):
-            already_delegated = True
-            break
+    # Keep the original history for replay verification. Section headings
+    # and private tool messages belong only to the internal model requests.
+    original = messages
+    messages = [dict(message) for message in original]
+    already_delegated = resume_batch(messages, worker)
     offered = list(tools)
     instructions = []
     if required:
@@ -290,6 +323,10 @@ def generate(key, messages, tools, choice, parallel, slots, limit, deadline, emi
                 raise ValueError('Repeated delegation during synthesis')
             message, reason, usage = turn(tools)
     # Upstream IDs are process-local and can repeat across engine reloads.
-    for call in message.get('tool_calls', []):
-        call['id'] = (AFTER_BATCH if internal else 'call_') + uuid.uuid4().hex
+    outgoing = message.get('tool_calls', [])
+    if outgoing:
+        ids = (batch_ids(worker, original, outgoing, secrets.token_hex(8)) if internal
+               else ['call_' + uuid.uuid4().hex for _ in outgoing])
+        for call, ident in zip(outgoing, ids):
+            call['id'] = ident
     return message, reason, usage

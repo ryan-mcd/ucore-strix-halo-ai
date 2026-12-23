@@ -113,7 +113,9 @@ omp --offline --no-session --no-context-files --no-title --no-tools --tools read
 
 Look for a local read and a finding about the denominator. The coordinator decides how many workers to use. OMP executes the client tools and sends results back to Bifrost. Only enable tools you intend to grant. Client tools can expose data to the models or change local files. The appliance never runs a client-supplied command.
 
-For a raw API example, submit [swarm-tool.json](requests/swarm-tool.json) to `/v1/chat/completions`. A successful response requests `lookup`. Your client must validate and execute it, append the returned assistant message and a `role: tool` message with the matching `tool_call_id` and text result, then send the updated history with `tool_choice` set to `auto`. See the [tool protocol](../workloads/swarm/README.md#client-tools-and-adaptive-delegation).
+For a raw API example, submit [swarm-tool.json](requests/swarm-tool.json) to `/v1/chat/completions`. Validate the returned `lookup` name, key and permission before executing anything locally. [swarm-tool-result.json](requests/swarm-tool-result.json) shows the next request. Replace the sample assistant message with the actual returned message and copy its call ID verbatim into `tool_call_id`. The tool content is a JSON string containing a named `label` field. Switch `tool_choice` back to `auto` so the model can answer.
+
+Keep the conversation and call order intact. When a worker batch preceded a client call, the adapter can then restore a short completion note privately on replay. See the [tool protocol](../workloads/swarm/README.md#client-tools-and-adaptive-delegation).
 
 ## Connect Pi
 

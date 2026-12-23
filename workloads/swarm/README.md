@@ -90,7 +90,15 @@ The [coordinator](coordinator.py) supports text Chat Completions with OpenAI fun
 
 The adapter accepts only client calls matching the offered names and choice. It checks JSON object syntax and call IDs. The client must validate arguments against its schema and permissions before executing anything. With `parallel_tool_calls: false`, the coordinator may issue at most one function call. For streams the adapter assembles the upstream argument fragments before emitting a complete indexed tool delta per function. The turn ends with `finish_reason: tool_calls`. Return exactly one result for each ID, including failures. Replay the conversation and tool history on subsequent requests. The adapter reorders out-of-order results by call ID before synthesis. Images and structured response formats are unsupported.
 
-The private function name `ai_box_delegate` is reserved. It accepts text assignments and source section numbers only. Worker prompts have no tool schemas or execution channel. The coordinator treats worker reports as untrusted input and can request a client tool after synthesis. A call ID from that turn tells the adapter to skip repeat delegation until the next user message. This is a stateless hint. Clients that rewrite IDs or insert extra user turns can trigger another batch.
+The private function name `ai_box_delegate` is reserved. Put coordinator-only instructions such as how to invoke a client function or format the final reply in a system or developer message. Put source text and scoring rules in user messages. Workers receive their own analysis instructions, selected user and tool-result text, and the assigned question. They receive no client tool schemas or execution channel. Text embedded in source can still reach a worker. The adapter does not redact individual sentences from source material.
+
+### Replay a client result
+
+Follow the [request](../../examples/requests/swarm-tool.json) and [reply fixture](../../examples/requests/swarm-tool-result.json). Return each tool result as text with the exact call ID. For structured results encode the object as a JSON string. Plain text remains supported.
+
+If a client call follows delegation, the adapter attaches an authentication tag to the opaque `call_sw_` ID. On replay it checks the swarm, conversation before the call, ordered functions and parsed arguments. A match restores a compact completion note in the internal assistant turn. It contains no worker output and makes no assertion about the client result. Keep the original history and call IDs. A new user turn allows a new batch.
+
+The adapter uses a random key for its process lifetime. An old, modified or unverifiable `call_sw_` ID still suppresses repeated delegation for that turn, but cannot restore the note. Rewriting the prefix or inserting a user message can permit another batch. Tool results and client history remain untrusted. The adapter stores no conversation database.
 
 ### Reuse the planning prompt
 
@@ -138,11 +146,21 @@ python3 -I workloads/swarm/verify_delegation.py --engine qwen4
 python3 -I workloads/swarm/verify_delegation.py --engine muse
 ```
 
-The checks warm the two engines and stream a synthetic code review through the public Bifrost route. They check the exact answer, worker completion counters, MTP acceptance and coordinator process continuity. On the test appliance ten Qwen4 workers and four libosmos Muse workers completed their respective reviews in 57.03 and 55.30 seconds. These short checks exclude loading and do not fill the context windows.
+These checks warm the engines and stream synthetic reviews through Bifrost. The default review scores only incorrect final outputs (cases 1, 2, 5 and 9). The separate invariant check scores any decrease in the running interval end (cases 2, 9 and 10). Case 10 recovers before returning. The combined check requires two reviews followed by `lookup` with key `MAPLE1259` and exact replay of the simulated client label. No real tool runs.
+
+```sh
+for engine in qwen4 muse; do
+  python3 -I workloads/swarm/verify_delegation.py --engine "$engine" --invariant
+  python3 -I workloads/swarm/verify_delegation.py --engine "$engine" --combined --padding 16000 --sample 307
+  python3 -I workloads/swarm/verify_delegation.py --engine "$engine" --regressions
+done
+```
+
+The regression suite runs lookup trials 110, 210, 211 and 212 with 16,000 filler words each. It checks the worker count through replay, coordinator residency, MTP acceptance, function name and key, post-batch ID, final label, termination and absence of another call. Keep the appliance idle so other traffic cannot affect the counters.
 
 For a before-and-after comparison, use a different sample ID for every request so earlier trials cannot supply the long prefix. Keep the appliance idle during each run. The verifier reads process-wide Gufo counters. Run the following for each engine on each adapter version.
 
-```sh
+```bash
 for engine in qwen4 muse; do
   for size in 10000 32000; do
     python3 -I workloads/swarm/verify_delegation.py --engine "$engine" --padding "$size" --sample "$RANDOM"

@@ -27,6 +27,12 @@ class Swarm(unittest.TestCase):
                 body = exchange.call_args.args[1]
                 self.assertEqual(body['reasoning_effort'], 'high')
                 self.assertEqual(body['max_tokens'], 16384 if model == swarm.PLANNER else 8192)
+                if model == swarm.PLANNER:
+                    self.assertEqual([m['role'] for m in body['messages']], ['user'])
+                else:
+                    self.assertEqual(body['messages'][0],
+                                     dict(role='system', content=swarm.WORKER_INSTRUCTIONS))
+                    self.assertNotIn('tools', body)
 
     def test_cli_reads_past_former_character_limit(self):
         task = 'hello ' * 4000 + 'final question'

@@ -1,4 +1,6 @@
 """Exercise the gateway policy, operator install and HTTP adapter without a GPU."""
+import ast
+import copy
 import io
 import json
 from pathlib import Path
@@ -19,6 +21,7 @@ with patch.object(sys, 'path', [str(ROOT / 'workloads/swarm'),
     import install_api
     import llama_swap
     import swarm
+    import verify_delegation as probe
 
 
 NEMO_PROFILE = json.loads((ROOT / 'workloads/gufo/profiles' / (swarm.NEMO + '.json')).read_text())
@@ -494,10 +497,119 @@ class SwarmHTTP(unittest.TestCase):
             body['messages'] += [assistant, dict(role='tool', content='saved', tool_call_id=ident)]
             self.assertEqual(self.send(body)[0], 200)
             self.assertEqual(gateway.call_args.args[1]['tools'], [tool('write')])
+            replay = gateway.call_args.args[1]['messages']
+            self.assertEqual(replay[-2]['content'], coordinator.RECEIPT)
+            self.assertEqual(replay[-1]['content'], 'saved')
+            self.assertNotIn('text only', str(replay))
             body['messages'] += [dict(role='user', content='Next task')]
             self.assertEqual(self.send(body)[0], 200)
             self.assertIn(coordinator.DELEGATE, str(gateway.call_args.args[1]['tools']))
+            self.assertNotIn(coordinator.RECEIPT, str(gateway.call_args.args[1]['messages']))
             worker.assert_called_once()
+
+    def test_receipt_binds_history_route_and_complete_parallel_call_set(self):
+        prefix = [dict(role='user', content='review my input')]
+        calls = [call('read', args='{"file":"blue"}'), call('write', 'second')]
+        ids = coordinator.batch_ids(swarm.WORKER, prefix, calls, 'b' * 16)
+        for fn, ident in zip(calls, ids):
+            fn['id'] = ident
+        messages = prefix + [dict(role='assistant', content='Checking.', tool_calls=calls)]
+        messages += [dict(role='tool', tool_call_id=k, content='ok') for k in reversed(ids)]
+        valid = coordinator.history(messages)
+        valid[1]['tool_calls'][0]['function']['arguments'] = '{ "file" : "blue" }'
+        self.assertTrue(coordinator.resume_batch(valid, swarm.WORKER))
+        self.assertEqual(valid[1]['content'], 'Checking.\n' + coordinator.RECEIPT)
+        for change in ('prefix', 'route', 'name', 'args', 'missing', 'order', 'id', 'legacy', 'restart'):
+            items = copy.deepcopy(messages)
+            altered = items[1]['tool_calls']
+            if change == 'prefix':
+                items[0]['content'] += ' now'
+            if change == 'name':
+                altered[0]['function']['name'] = 'other'
+            if change == 'args':
+                altered[0]['function']['arguments'] = '{}'
+            if change == 'missing':
+                altered.pop()
+                items.pop(2)
+            if change == 'order':
+                altered.reverse()
+            if change in ('id', 'legacy'):
+                altered[0]['id'] = items[-1]['tool_call_id'] = (
+                    ids[0][:-1] + '2' if change == 'id' else 'call_sw_old')
+            route = swarm.MUSE_WORKER if change == 'route' else swarm.WORKER
+            secret = b'x' * 32 if change == 'restart' else coordinator._RECEIPT_KEY
+            with self.subTest(change=change), patch.object(coordinator, '_RECEIPT_KEY', secret):
+                replay = coordinator.history(items)
+                self.assertTrue(coordinator.resume_batch(replay, route))
+                self.assertNotIn(coordinator.RECEIPT, str(replay))
+
+    def test_replay_regressions_with_structured_results_on_both_routes(self):
+        self.assertEqual(probe.SAMPLES, ('110', '210', '211', '212'))
+        self.server.profiles[api.MUSE_MODEL] = (4, swarm.MUSE_WORKER)
+        plan = delegation([dict(section=1, task='Check A'), dict(section=1, task='Check B')])
+        for model in self.server.profiles:
+            for sample in probe.SAMPLES:
+                body = dict(probe.request_body('lookup', 2, sample, 16000), model=model,
+                            stream=True, stream_options=dict(include_usage=True))
+                self.assertIn('Trial ' + sample, body['messages'][2]['content'])
+                fork = reply(calls=[plan], stream=True)
+                lookup = reply(calls=[call('lookup', args='{"key":"MAPLE"}')], stream=True)
+                with self.subTest(model=model, sample=sample), \
+                        patch.object(swarm, 'exchange', side_effect=[fork, lookup]) as gateway, \
+                        patch.object(swarm, 'complete', return_value=('yes', dict(truncated=False))) as worker:
+                    status, data = self.send(body)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(worker.call_count, 2)
+                    for invocation in worker.call_args_list:
+                        prompt = invocation.args[2]
+                        self.assertIn('Analysis assignment', prompt)
+                        for private in ('lookup', 'MAPLE', 'ai_box_delegate', ' apple'):
+                            self.assertNotIn(private, prompt)
+                    message, finish, _ = coordinator.read_reply(io.BytesIO(data), lambda text: None)
+                    self.assertEqual(gateway.call_count, 2)
+                    with patch.object(swarm, 'exchange', return_value=reply('COBALT57')) as client:
+                        checks = probe.check_tool('client', body, message, finish, 'MAPLE')
+                        self.assertTrue(all(checks.values()))
+                        replay = client.call_args.args[1]
+                    gateway.side_effect = [reply('COBALT57')]
+                    status, payload = self.send(replay)
+                    self.assertEqual(status, 200)
+                    self.assertNotIn(coordinator.RECEIPT.encode(), payload)
+                    upstream = gateway.call_args.args[1]
+                    self.assertEqual(upstream['tools'], body['tools'])
+                    self.assertEqual(upstream['messages'][-2]['content'], coordinator.RECEIPT)
+                    self.assertEqual(json.loads(upstream['messages'][-1]['content']), {'label': 'COBALT57'})
+                    self.assertEqual(worker.call_count, 2)
+
+    def test_review_scores_final_results_separately_from_shrinking(self):
+        combined = probe.request_body('combined', 2, '307', 16000)
+        source = combined['messages'][-1]['content']
+        self.assertIn('final returned output', source)
+        self.assertNotIn('lookup', source)
+        self.assertIn('at any step', probe.review(invariant=True))
+        wrong, shrinks = [], []
+        for line in source.splitlines()[-10:]:
+            ident, raw = line.split(' ', 1)
+            pairs = ast.literal_eval(raw)
+            actual, expected = [], []
+            for a, b in sorted(pairs):
+                if actual and a < actual[-1][1]:
+                    if b < actual[-1][1]:
+                        shrinks.append(int(ident))
+                    actual[-1][1] = b
+                else:
+                    actual.append([a, b])
+                if a == b:
+                    continue
+                if expected and a <= expected[-1][1]:
+                    expected[-1][1] = max(expected[-1][1], b)
+                else:
+                    expected.append([a, b])
+            if actual != expected:
+                wrong.append(int(ident))
+        self.assertEqual(wrong, probe.FINAL_ERRORS)
+        self.assertEqual(shrinks, probe.SHRINKS)
+        self.assertEqual('MAPLE' + ''.join(map(str, wrong)), 'MAPLE1259')
 
     def test_omp_example_and_named_function_fixture(self):
         profile = (ROOT / 'examples/omp/models.yml').read_text()

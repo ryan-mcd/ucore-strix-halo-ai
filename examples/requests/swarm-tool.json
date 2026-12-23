@@ -1,7 +1,7 @@
 {
   "model": "local-swarm/nemochonk-swarm",
   "messages": [
-    {"role": "user", "content": "Use lookup to find the label for BLUE."}
+    {"role": "user", "content": "Use lookup to find the label for BLUE. Reply with only the returned label."}
   ],
   "tools": [
     {

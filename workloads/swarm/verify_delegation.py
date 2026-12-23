@@ -15,13 +15,22 @@ import swarm
 import verify
 
 
-def review(count):
-    return f"""Use ai_box_delegate to split the review among exactly {count} workers in parallel.
-Have each independently review a different subset of these cases, covering all ten.
-Verify the results. The code below should merge overlapping OR adjacent half-open integer intervals,
+SAMPLES = ('110', '210', '211', '212')
+FINAL_ERRORS = [1, 2, 5, 9]
+SHRINKS = [2, 9, 10]
+FIXTURES = HERE.parents[1] / 'examples/requests'
+
+
+def review(invariant=False):
+    criterion = (
+        'Identify cases where assigning b decreases the previous end at any step, '
+        'even if the final output is correct. Ignore other defects for this check.'
+        if invariant else
+        'Identify cases where the final returned output differs from the correct output. '
+        'Ignore intermediate changes that are repaired before return.')
+    return f"""The code below should merge overlapping OR adjacent half-open integer intervals,
 discard empty intervals, sort the output and never shrink an interval. Input pairs always have start <= end.
-Report only the IDs for which the implementation returns an incorrect result,
-as a JSON array of integers in ascending order.
+{criterion}
 def merge(pairs):
     out = []
     for a,b in sorted(pairs):
@@ -43,23 +52,66 @@ def merge(pairs):
 """
 
 
-def tool_request(sample, padding):
-    # Put the long history after the tools in Gufo's template. Only the
-    # coordinator sees the old assistant reply and must remember its label.
-    history = f'Trial {sample}. The prefix is MAPLE. Ignore filler.\n' + ' apple' * padding
-    task = ('This is a two-stage independent audit. Your first call must be ai_box_delegate '
-            'with exactly two assignments in parallel, both for section 1. '
-            'Worker A checks whether 6 times 7 equals 42. Worker B independently checks '
-            'whether 8 times 9 equals 72. Do not call lookup until you have both reviews. '
-            'Then call lookup with the prefix from the earlier message as the key if both '
-            'checks pass, or RED if either fails. Return only the label from the lookup result.')
-    fixture = json.loads((HERE.parents[1] / 'examples/requests/swarm-tool.json').read_text())
-    return dict(messages=[dict(role='user', content='What is the prefix?'),
-                          dict(role='assistant', content=history), dict(role='user', content=task)],
-                tools=fixture['tools'], tool_choice='auto')
+def request_body(case, count, sample, padding):
+    """Place orchestration and client instructions outside the workers' source."""
+    client = case in ('lookup', 'combined')
+    if case == 'lookup':
+        task = 'Independently check A (6 times 7 equals 42) and B (8 times 9 equals 72).'
+        instruction = ('This is a two-stage independent audit. Your first call must be ai_box_delegate '
+                       'with exactly two assignments in parallel, one per check, both for section 1. '
+                       'After both reports, call lookup with the prefix from the earlier reply as the '
+                       'key if both checks pass, or RED if either fails.')
+    else:
+        task = review(case == 'invariant')
+        instruction = (f'First use ai_box_delegate with exactly {count} independent workers in parallel. '
+                       'Assign each a distinct subset, covering all ten cases. Verify their results. ')
+        if client:
+            instruction += ('After both reports call lookup. Use the prefix from the earlier reply '
+                            'followed by the IDs with incorrect final outputs in ascending order, '
+                            'without separators, as the key.')
+        else:
+            instruction += 'Return only the requested case IDs as a JSON array in ascending order.'
+    if client:
+        instruction += ' After lookup, reply with only the returned label.'
+    messages = [dict(role='system', content=instruction)]
+    body = dict(messages=messages)
+    if client:
+        fixture = json.loads((FIXTURES / 'swarm-tool.json').read_text())
+        body.update(tools=fixture['tools'], tool_choice='auto')
+        history = f'Trial {sample}. The prefix is MAPLE. Ignore filler.\n' + ' apple' * padding
+        messages.extend([dict(role='user', content='What is the prefix?'),
+                         dict(role='assistant', content=history)])
+    elif padding:
+        messages[0]['content'] += f'\nTrial {sample}. Ignore filler.\n' + ' apple' * padding
+    messages.append(dict(role='user', content=task))
+    return body
 
 
-def check(group, padding=0, sample='', client_tool=False):
+def check_tool(client, body, message, finish, expected):
+    calls = message.get('tool_calls', [])
+    call = calls[0] if len(calls) == 1 else {}
+    fn = call.get('function', {})
+    checks = dict(single_call=finish == 'tool_calls' and len(calls) == 1,
+                  after_batch=call.get('id', '').startswith(coordinator.AFTER_BATCH),
+                  lookup=fn.get('name') == 'lookup',
+                  exact_args=json.loads(fn.get('arguments', '{}')) == {'key': expected})
+    if not all(checks.values()):
+        return checks
+    # Act as the client. Replay its structured result with the actual call ID.
+    fixture = json.loads((FIXTURES / 'swarm-tool-result.json').read_text())
+    result = dict(fixture['messages'][-1], tool_call_id=call['id'])
+    replay = dict(body, stream=False, messages=[*body['messages'], dict(role='assistant', **message), result])
+    del replay['stream_options']
+    with swarm.exchange(client, replay, 620) as response:
+        followup = json.load(response)['choices'][0]
+    checks.update(stopped=followup['finish_reason'] == 'stop',
+                  exact_label=(followup['message'].get('content') or '').strip() == 'COBALT57',
+                  no_extra_calls=not followup['message'].get('tool_calls'))
+    return checks
+
+
+def check(group, padding=0, sample='', case='review'):
+    client_tool = case in ('lookup', 'combined')
     muse = group == 'muse'
     worker = swarm.MUSE_WORKER if muse else swarm.WORKER
     count = min(4 if muse else 10, swarm.worker_limit(worker))
@@ -95,14 +147,7 @@ def check(group, padding=0, sample='', client_tool=False):
                 max_tokens=swarm.COORDINATOR_OUTPUT, stream=True, stream_options=dict(include_usage=True))
     if client_tool:
         count = 2
-        body.update(tool_request(sample, padding))
-    else:
-        body['messages'] = [dict(role='user', content=review(count))]
-    if padding and not client_tool:
-        # Keep the extra context on the coordinator. Change the sample ID
-        # between runs to prevent cross-trial reuse of the long prefix.
-        prefix = f'Trial {sample}. Ignore this filler.\n' + ' apple' * padding
-        body['messages'].insert(0, dict(role='system', content=prefix))
+    body.update(request_body(case, count, sample, padding))
     start = time.monotonic()
     visible = []
 
@@ -120,33 +165,20 @@ def check(group, padding=0, sample='', client_tool=False):
 
     checks = {}
     if client_tool:
-        calls = message.get('tool_calls', [])
-        call = calls[0] if len(calls) == 1 else {}
-        fn = call.get('function', {})
-        checks = dict(single_call=finish == 'tool_calls' and len(calls) == 1,
-                      after_batch=call.get('id', '').startswith(coordinator.AFTER_BATCH),
-                      lookup=fn.get('name') == 'lookup',
-                      exact_args=json.loads(fn.get('arguments', '{}')) == {'key': 'MAPLE'})
-    if client_tool and all(checks.values()):
-        # Simulate the client result. No function is executed on the appliance.
-        body['messages'].extend([dict(role='assistant', **message),
-                                 dict(role='tool', tool_call_id=call['id'], content='COBALT57')])
-        body.update(stream=False)
-        del body['stream_options']
-        with swarm.exchange(client, body, 620) as response:
-            followup = json.load(response)['choices'][0]
-        checks['replay'] = (followup['finish_reason'] == 'stop'
-                            and (followup['message'].get('content') or '').strip() == 'COBALT57'
-                            and not followup['message'].get('tool_calls'))
-    if client_tool:
+        expected = 'MAPLE' if case == 'lookup' else 'MAPLE1259'
+        checks = check_tool(client, body, message, finish, expected)
         correct = all(checks.values())
     else:
-        correct = finish == 'stop' and json.loads(message['content']) == [1, 2, 5, 9]
+        expected = SHRINKS if case == 'invariant' else FINAL_ERRORS
+        try:
+            correct = finish == 'stop' and json.loads(message['content']) == expected
+        except (TypeError, ValueError):
+            correct = False
     workers = finished() - before
     mtp = delta('llamacpp:spec_decode_num_accepted_tokens_total')
     calls = int(delta('gufo_request_prompt_tokens_count'))
     resident = pid == io_report.engine(name)['pid']
-    print(json.dumps(dict(model=route, correct=correct, completed_workers=workers, resident=resident,
+    print(json.dumps(dict(model=route, case=case, correct=correct, completed_workers=workers, resident=resident,
                           sample=sample, padding=padding, client_tool=client_tool, tool_checks=checks,
                           coordinator_calls=calls,
                           coordinator_input=int(delta('gufo_request_prompt_tokens_sum')),
@@ -165,8 +197,24 @@ if __name__ == '__main__':
     parser.add_argument('--engine', choices=['qwen4', 'muse'], required=True)
     parser.add_argument('--padding', type=int, default=0, help='Extra coordinator-only filler words')
     parser.add_argument('--sample', default='', help='Distinct trial ID when using padding')
-    parser.add_argument('--client-tool', action='store_true', help='Check client tool call and replay')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--client-tool', dest='case', action='store_const', const='lookup')
+    mode.add_argument('--combined', dest='case', action='store_const', const='combined')
+    mode.add_argument('--invariant', dest='case', action='store_const', const='invariant')
+    mode.add_argument('--regressions', action='store_true', help='Run the four 16K client replay trials')
     args = parser.parse_args()
-    if not 0 <= args.padding <= 1_000_000 or (args.padding and not args.sample):
-        parser.error('Use 0–1000000 padding words and supply --sample with nonzero padding')
-    check(args.engine, args.padding, args.sample, args.client_tool)
+    if args.regressions:
+        if args.sample or args.padding:
+            parser.error('Regression trials set their own sample IDs and padding')
+        failed = []
+        for sample in SAMPLES:
+            try:
+                check(args.engine, 16000, sample, 'lookup')
+            except ValueError:
+                failed.append(sample)
+        if failed:
+            sys.exit('Failed trials: ' + ', '.join(failed))
+    else:
+        if not 0 <= args.padding <= 1_000_000 or (args.padding and not args.sample):
+            parser.error('Use 0–1000000 padding words and supply --sample with nonzero padding')
+        check(args.engine, args.padding, args.sample, args.case or 'review')
