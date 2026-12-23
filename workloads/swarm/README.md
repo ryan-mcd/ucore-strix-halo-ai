@@ -2,6 +2,18 @@
 
 Gufo 0.44.0 serves NemoChonk Nano UD-Q4_K_XL with its Q8_0 MTP drafter for planning and synthesis. A separate Gufo server shares Qwen4 weights across parallel text requests. The optional Muse swarm defaults to one llama.cpp Vulkan server with separate context slots. The [libosmos option](../libosmos/README.md) uses one ROCm engine with four lanes. Both use the existing authenticated Bifrost API. The CLI runs a fixed-size text batch. The Chat Completions adapter supports client-side function calls and adaptive delegation. It has no shell or client tool executor.
 
+## Choose a worker model
+
+| Bifrost model ID | Workers | CLI option |
+|---|---|---|
+| `local-swarm/nemochonk-swarm` | Default, Muse Glimmer when configured | Omit `--engine` |
+| `local-swarm/nemochonk-muse-swarm` | Muse Glimmer | `--engine muse` |
+| `local-swarm/nemochonk-qwen4-swarm` | Qwen4 | `--engine qwen4` |
+
+Previously the short ID always meant Qwen4. Use the explicit Qwen4 ID to retain that behavior on a dual-worker installation. A Qwen4-only installation keeps Qwen4 as the default and omits the Muse ID. The adapter resolves the alias at startup. It never retries a failing request on a different engine. All three IDs share the same admission lock, coordinator and client key. They are Bifrost routes, so the llama-swap catalog still contains only the underlying engines.
+
+To upgrade an existing pair, update the image-owned Bifrost helper, refresh the CLI from `workloads/swarm/swarm.py` and reinstall the [API](#serve-the-swarm-through-bifrost). Refresh client examples to expose the explicit Qwen4 option. This change leaves worker slots and the in-memory caches alone.
+
 ## Set up the pair
 
 Use a 116 GiB GTT Strix Halo host with the paired launcher support from this checkout. Install [Gufo with Qwen4 and NemoChonk](../gufo/README.md#nemochonk-coordinator) first. Use an image with the separate worker grant in the Bifrost helper. For an existing paired installation, stop the swarm adapter and router before updating Gufo. Install both native profiles and the launcher without `--activate`, run the pair setup below, then reinstall the [API](#serve-the-swarm-through-bifrost) if enabled. Use the serving account's user session from the checkout during a maintenance window. Activation backs up both input files under `~/.config/ai-box/backups/` and restarts llama-swap and Bifrost to apply the new route, interrupting active requests.
@@ -46,7 +58,7 @@ printf '%s\n' 'Review this proposed backup plan from multiple perspectives. We c
   "$HOME/.local/bin/ai-box-swarm" --workers 4 --worker-tokens 16384
 ```
 
-The CLI reads the task on stdin, writes the combined answer to stdout and sends timing, token counts and truncation flags to stderr. It validates the number and type of assignments, uses fixed models and checks section references before dispatch. A failed assignment or malformed plan stops the run. Review the generated answer before acting on it. Use 1–4 Qwen4 workers or 1–4 Muse workers with the default profiles and 32–16,384 output tokens per worker.
+The CLI and benchmark select Muse when configured. Pass `--engine qwen4` to request Qwen4. The CLI reads the task on stdin, writes the combined answer to stdout and sends timing, token counts and truncation flags to stderr. It validates the number and type of assignments, uses fixed models and checks section references before dispatch. A failed assignment or malformed plan stops the run. Review the generated answer before acting on it. Use 1–4 Qwen4 workers or 1–4 Muse workers with the default profiles and 32–16,384 output tokens per worker.
 
 ## How context is shared
 
@@ -128,9 +140,9 @@ Run `python3 -I workloads/swarm/verify_context.py` from the checkout as the serv
 
 ```sh
 for workers in 1 3 4; do
-  python3 -I workloads/swarm/benchmark.py --workers "$workers"
+  python3 -I workloads/swarm/benchmark.py --engine qwen4 --workers "$workers"
 done
-python3 -I workloads/swarm/benchmark.py --workers 4 --active-coordinator
+python3 -I workloads/swarm/benchmark.py --engine qwen4 --workers 4 --active-coordinator
 ```
 
 Use the default four-slot setup for this sweep. The coordinator stays loaded in all runs. The final run also generates on NemoChonk during the synchronized Qwen4 streams. When delegation is selected, the coordinator waits for the workers before synthesis. See [measurements and limitations](../../../ucore-strix-halo-ai-docs/knowledge/operations/llama-swap.md#nemochonk-and-qwen4-swarm).
@@ -153,10 +165,11 @@ On an idle appliance with both workers installed, run the following commands as 
 
 ```sh
 python3 -I workloads/swarm/verify_delegation.py --engine qwen4
+python3 -I workloads/swarm/verify_delegation.py
 python3 -I workloads/swarm/verify_delegation.py --engine muse
 ```
 
-These checks warm the engines and stream synthetic reviews through Bifrost. The default review scores only incorrect final outputs (cases 1, 2, 5 and 9). The separate invariant check scores any decrease in the running interval end (cases 2, 9 and 10). Case 10 recovers before returning. The combined check requires two reviews followed by `lookup` with key `MAPLE1259` and exact replay of the simulated client label. No real tool runs.
+These checks warm the engines and stream synthetic reviews through Bifrost. Omitting `--engine` checks the alias. The default review scores only incorrect final outputs (cases 1, 2, 5 and 9). The separate invariant check scores any decrease in the running interval end (cases 2, 9 and 10). Case 10 recovers before returning. The combined check requires two reviews followed by `lookup` with key `MAPLE1259` and exact replay of the simulated client label. No real tool runs.
 
 ```sh
 for engine in qwen4 muse; do

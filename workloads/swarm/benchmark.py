@@ -45,13 +45,12 @@ def burst(key, workers, tokens, active, worker=swarm.WORKER):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--engine', choices=('qwen4', 'muse'), default='qwen4')
+    parser.add_argument('--engine', choices=('muse', 'qwen4'), help='Defaults to Muse when configured')
     parser.add_argument('--workers', type=int)
     parser.add_argument('--tokens', type=int, default=512)
     parser.add_argument('--active-coordinator', action='store_true')
     args = parser.parse_args()
-    worker = swarm.MUSE_WORKER if args.engine == 'muse' else swarm.WORKER
-    slots = swarm.worker_limit(worker)
+    worker, slots = swarm.select_worker(args.engine)
     if not slots:
         parser.error('Configure Muse swarm slots first')
     if args.workers is None:

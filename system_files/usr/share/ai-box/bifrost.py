@@ -18,6 +18,7 @@ SPEECH_PORT = 9070
 SPEECH_MODEL = 'cohere-transcribe-2-nano'
 SWARM_PORT = 9071
 SWARM_MODEL = 'nemochonk-swarm'
+QWEN_SWARM = 'nemochonk-qwen4-swarm'
 SWARM_WORKER = 'qwen4-35b-a3b-worker'
 MUSE_WORKER = 'muse-glimmer-1.5-30b-worker'
 MUSE_SWARM = 'nemochonk-muse-swarm'
@@ -183,7 +184,7 @@ def configuration(port=None, providers=None, speech=False, remotes=None, swarm=F
             raise ValueError('Swarm reserves provider local-swarm and loopback port 9071')
         # The orchestrator can call only its coordinator and configured workers.
         internal = []
-        swarm_models = [SWARM_MODEL]
+        swarm_models = [SWARM_MODEL, QWEN_SWARM]
         for name, model in SWARM_TARGETS.items():
             policy = (providers or {}).get(name, {})
             # Existing appliances may still have the original paired Qwen4 ID.

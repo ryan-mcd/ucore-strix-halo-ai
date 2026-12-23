@@ -23,6 +23,8 @@ WORKER = 'local-agent/' + WORKER_ID
 MUSE = 'muse-glimmer-1.5-30b'
 MUSE_ID = MUSE + '-worker'
 MUSE_WORKER = 'local-chat/' + MUSE_ID
+SWARM_MODELS = {None: 'nemochonk-swarm', 'muse': 'nemochonk-muse-swarm',
+                'qwen4': 'nemochonk-qwen4-swarm'}
 URL = 'http://127.0.0.1:8081/v1/chat/completions'
 MAX_BODY = 8 * 1024 * 1024  # Bifrost and llama-swap wire limit, in bytes
 WORKER_CONTEXT = 262_144
@@ -43,15 +45,16 @@ class TooLarge(ValueError):
     pass
 
 
-def worker_limit(worker=WORKER):
+def worker_limit(worker=WORKER, catalog=None):
     """Reject an oversized batch before sending the planning request."""
-    catalog = Path.home() / '.config/ai-box/llama-swap/config.json'
-    if not catalog.exists():
-        return DEFAULT_SLOTS if worker == WORKER else 0
-    config = json.loads(catalog.read_text())
+    if catalog is None:
+        path = Path.home() / '.config/ai-box/llama-swap/config.json'
+        if not path.exists():
+            return DEFAULT_SLOTS if worker == WORKER else 0
+        catalog = json.loads(path.read_text())
     if worker == MUSE_WORKER:
-        return muse_limit(config)
-    model = config['models'][WORKER_ID]
+        return muse_limit(catalog)
+    model = catalog['models'][WORKER_ID]
     return min(SLOTS, model.get('concurrencyLimit', DEFAULT_SLOTS))
 
 
@@ -62,6 +65,15 @@ def muse_limit(catalog):
     if type(slots) is not int or slots not in (3, 4):
         raise ValueError('Invalid Muse swarm slot count')
     return slots
+
+
+def select_worker(engine=None, catalog=None):
+    """Prefer configured Muse workers. Explicit choices never fall back."""
+    if engine != 'qwen4':
+        slots = worker_limit(MUSE_WORKER, catalog)
+        if slots or engine == 'muse':
+            return MUSE_WORKER, slots
+    return WORKER, worker_limit(WORKER, catalog)
 
 
 def worker_context(worker, slots):
@@ -261,12 +273,11 @@ def run(task, workers, limit, ask, *, synthesize=None, output_limit=COORDINATOR_
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--engine', choices=('qwen4', 'muse'), default='qwen4')
+    parser.add_argument('--engine', choices=('muse', 'qwen4'), help='Defaults to Muse when configured')
     parser.add_argument('--workers', type=int, help='Defaults to four or the installed slot count')
     parser.add_argument('--worker-tokens', type=int, default=WORKER_OUTPUT)
     args = parser.parse_args()
-    worker = MUSE_WORKER if args.engine == 'muse' else WORKER
-    slots = worker_limit(worker)
+    worker, slots = select_worker(args.engine)
     if not slots:
         parser.error('Run configure.py --muse-slots 4 first')
     if args.workers is None:

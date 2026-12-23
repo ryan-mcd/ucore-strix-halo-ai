@@ -4,7 +4,7 @@ For the packaged Qwen4, Qwen3.8 27B, Qwen3.8 Flash Next and Inkling profiles, fo
 
 For [Muse Glimmer 1.5](../workloads/muse/README.md), install the text-only llama.cpp Vulkan workload. For NemoChonk Nano, use the [Gufo installer](../workloads/gufo/README.md#nemochonk-coordinator). It adds one chat model and leaves existing Gufo entries intact. The examples retain exclusive switching. To allow NemoChonk and either worker engine to run together, follow the [swarm setup](../workloads/swarm/README.md).
 
-To expose the pair as a single model, [install the swarm API](../workloads/swarm/README.md#serve-the-swarm-through-bifrost). It adds the top-level `"swarm": true` setting to your existing paired route. Leave the synthetic model out of the llama-swap catalog.
+To expose the swarm routes, [install the swarm API](../workloads/swarm/README.md#serve-the-swarm-through-bifrost). It adds the top-level `"swarm": true` setting to your existing paired route. Keep the swarm model IDs out of the llama-swap catalog. The default alias `local-swarm/nemochonk-swarm` selects Muse when installed. Existing clients that require Qwen4 should switch to `local-swarm/nemochonk-qwen4-swarm`. Qwen4-only installations keep their existing default.
 
 The [ai-box directory](ai-box/) mirrors `~/.config/ai-box/` for the unprivileged serving account. On uCore, `~` may resolve to `/var/home/<account>`. Choose one route for `bifrost-backend.json`.
 
@@ -80,6 +80,7 @@ bifrost_request --json @examples/requests/chat.json "$BIFROST_URL/chat/completio
 bifrost_request --json @examples/requests/responses.json "$BIFROST_URL/responses"
 # After installing the optional swarm API
 bifrost_request --no-buffer --json @examples/requests/swarm.json "$BIFROST_URL/chat/completions"
+bifrost_request --no-buffer --json @examples/requests/swarm-qwen4.json "$BIFROST_URL/chat/completions"
 # With Muse workers configured
 bifrost_request --no-buffer --json @examples/requests/swarm-muse.json "$BIFROST_URL/chat/completions"
 ```
@@ -96,6 +97,7 @@ export AI_BOX_BIFROST_KEY="$(cat ~/.config/ai-box/bifrost/client-key)"
 omp models ls ai-box
 omp --model ai-box/local-swarm/nemochonk-swarm
 omp --model ai-box/local-swarm/nemochonk-muse-swarm
+omp --model ai-box/local-swarm/nemochonk-qwen4-swarm
 ```
 
 Use `ai-box/local-chat/nemochonk-nano-95b-a7b-preview` for direct NemoChonk. The first prefix selects the OMP provider and the second selects the Bifrost route. The [OMP model reference](https://github.com/can1357/oh-my-pi/blob/v19.8.4/docs/models.md) describes custom providers.
@@ -133,11 +135,12 @@ pi --provider ai-box-tail --model local-chat/nemochonk-nano-95b-a7b-preview --no
 pi --provider ai-box-tail --model local-chat/muse-glimmer-1.5-30b --no-tools
 pi --provider ai-box-tail --model local-swarm/nemochonk-swarm
 pi --provider ai-box-tail --model local-swarm/nemochonk-muse-swarm
+pi --provider ai-box-tail --model local-swarm/nemochonk-qwen4-swarm
 ```
 
 The [Pi model configuration](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/models.md) targets OpenAI Chat Completions. Both providers offer the four vision-capable Gufo models with image input and a 16,384-token client output limit. The two Qwen3.8 profiles have 262,144 tokens each. Qwen4 and Inkling each have 1,048,576 tokens. Text-only Muse Glimmer also uses 1,048,576 tokens and a 16,384-token output budget. Pi maps thinking off to Muse’s lowest effort, `low`. Direct LAN HTTP carries the bearer token and prompts in cleartext. Prefer Tailscale for private transport.
 
-Both providers also list direct NemoChonk and two optional swarms with a 32,768-token output budget. Each swarm supports four 262,144-token workers with the Gufo or libosmos profile. Worker outputs are capped at 16,384 including reasoning. The swarm adapter requests high reasoning internally and streams the final response or client tool calls. All three use NemoChonk’s 1,048,576-token window. Choose `nemochonk-swarm` for Qwen4 workers or `nemochonk-muse-swarm` for [Muse workers](../workloads/swarm/README.md#add-muse-glimmer-workers). The [swarm](../workloads/swarm/README.md#how-context-is-shared) needs room for internal prompts and reports. The gateway caps bodies at 8 MiB. With [libosmos](../workloads/libosmos/README.md), each Muse worker gets 262,144 tokens. The coordinator window and Pi entries stay the same. See [provider deadlines](../workloads/swarm/README.md#serve-the-swarm-through-bifrost) before sending long requests. Remove entries for models absent from your gateway's `/v1/models`.
+Both providers also list direct NemoChonk, the default swarm alias and both explicit swarm IDs with a 32,768-token output budget. Each swarm supports four 262,144-token workers with the Gufo or libosmos profile. Worker outputs are capped at 16,384 including reasoning. The swarm adapter requests high reasoning internally and streams the final response or client tool calls. All use NemoChonk’s 1,048,576-token window. Choose `nemochonk-qwen4-swarm` for Qwen4 workers or `nemochonk-muse-swarm` for [Muse workers](../workloads/swarm/README.md#add-muse-glimmer-workers). The [swarm](../workloads/swarm/README.md#how-context-is-shared) needs room for internal prompts and reports. The gateway caps bodies at 8 MiB. With [libosmos](../workloads/libosmos/README.md), each Muse worker gets 262,144 tokens. The coordinator window and Pi entries stay the same. See [provider deadlines](../workloads/swarm/README.md#serve-the-swarm-through-bifrost) before sending long requests. Remove entries for models absent from your gateway's `/v1/models`.
 
 ## Add a remote inference machine
 

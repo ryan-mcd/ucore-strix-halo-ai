@@ -15,10 +15,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import coordinator
 import swarm
 
-MODEL = 'nemochonk-swarm'
-MUSE_MODEL = 'nemochonk-muse-swarm'
+MODEL = swarm.SWARM_MODELS[None]
+MUSE_MODEL = swarm.SWARM_MODELS['muse']
+QWEN_MODEL = swarm.SWARM_MODELS['qwen4']
 PORT = 9071
 MAX_OUTPUT = swarm.COORDINATOR_OUTPUT
+
+
+def worker_profiles(catalog):
+    """Resolve the alias at startup so a failed request cannot change engines."""
+    profiles = {}
+    for engine, model in swarm.SWARM_MODELS.items():
+        worker, slots = swarm.select_worker(engine, catalog)
+        if slots:
+            profiles[model] = (slots, worker)
+    return profiles
 
 
 def parse(body, profiles):
@@ -187,8 +198,5 @@ if __name__ == '__main__':
         keys.append(path.read_text().strip())
     if min(map(len, keys)) < 32 or keys[0] == keys[1]:
         sys.exit('Invalid swarm credentials')
-    profiles = {MODEL: (swarm.worker_limit(), swarm.WORKER)}
-    if slots := swarm.muse_limit(catalog):
-        profiles[MUSE_MODEL] = (slots, swarm.MUSE_WORKER)
-    with Server(PORT, *keys, profiles) as server:
+    with Server(PORT, *keys, worker_profiles(catalog)) as server:
         server.serve_forever()

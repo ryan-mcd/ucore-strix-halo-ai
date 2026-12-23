@@ -18,8 +18,9 @@ def install(activate):
     import bifrost
     import llama_swap
 
-    if getattr(bifrost, 'SWARM_WORKER', None) != swarm.WORKER_ID:
-        raise ValueError('Boot an image with Bifrost swarm routing support before installing')
+    if (getattr(bifrost, 'SWARM_WORKER', None) != swarm.WORKER_ID or
+            getattr(bifrost, 'QWEN_SWARM', None) != swarm.SWARM_MODELS['qwen4']):
+        raise ValueError('Update the Bifrost helper to support the explicit Qwen4 swarm route first')
     cfg = bifrost.directory().parent
     path = cfg / 'bifrost-backend.json'
     route = bifrost.backend_route()

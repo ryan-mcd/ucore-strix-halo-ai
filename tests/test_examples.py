@@ -88,7 +88,8 @@ class OperatorExamples(unittest.TestCase):
             self.assertEqual(profile['apiKey'], '$AI_BOX_BIFROST_KEY')
             expected = {'local-agent/' + name for name in providers['local-agent']['keys'][0]['models']}
             expected.update(['local-chat/nemochonk-nano-95b-a7b-preview', 'local-swarm/nemochonk-swarm',
-                             'local-chat/muse-glimmer-1.5-30b', 'local-swarm/nemochonk-muse-swarm'])
+                             'local-chat/muse-glimmer-1.5-30b', 'local-swarm/nemochonk-muse-swarm',
+                             'local-swarm/nemochonk-qwen4-swarm'])
             self.assertEqual({m['id'] for m in profile['models']}, expected)
             for entry in profile['models']:
                 provider, name = entry['id'].split('/')

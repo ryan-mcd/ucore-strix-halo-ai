@@ -129,9 +129,16 @@ class Swarm(unittest.TestCase):
             catalog = Path(tmp) / '.config/ai-box/llama-swap/config.json'
             catalog.parent.mkdir(parents=True)
             self.assertEqual(swarm.worker_limit(swarm.MUSE_WORKER), 0)
+            self.assertEqual(swarm.select_worker(), (swarm.WORKER, 4))
+            self.assertEqual(swarm.select_worker('muse'), (swarm.MUSE_WORKER, 0))
             for slots in (4, 3):
                 catalog.write_text(json.dumps({'alternateWorker': swarm.MUSE_ID,
-                    'models': {swarm.MUSE_ID: {'concurrencyLimit': slots}}}))
+                    'models': {swarm.MUSE_ID: {'concurrencyLimit': slots},
+                               swarm.WORKER_ID: {'concurrencyLimit': 2}}}))
+                for flags, expected in [([], swarm.MUSE_WORKER), (['--engine', 'qwen4'], swarm.WORKER)]:
+                    with patch.object(sys, 'argv', ['swarm', *flags]), patch.object(sys, 'stdin', io.StringIO('task')):
+                        swarm.main()
+                        self.assertEqual(run.call_args.kwargs['worker'], expected)
                 argv = ['swarm', '--engine', 'muse']
                 with patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO('task')):
                     swarm.main()

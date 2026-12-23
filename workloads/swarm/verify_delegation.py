@@ -112,9 +112,8 @@ def check_tool(client, body, message, finish, expected):
 
 def check(group, padding=0, sample='', case='review'):
     client_tool = case in ('lookup', 'combined')
-    muse = group == 'muse'
-    worker = swarm.MUSE_WORKER if muse else swarm.WORKER
-    count = swarm.worker_limit(worker)
+    worker, count = swarm.select_worker(group)
+    muse = worker == swarm.MUSE_WORKER
     if not count or (client_tool and count < 2):
         raise ValueError('Worker group is not configured')
     cfg = Path.home() / '.config/ai-box'
@@ -142,7 +141,7 @@ def check(group, padding=0, sample='', case='review'):
         return verify.metrics(router, ports[swarm.NEMO])
 
     before, initial = finished(), counters()
-    route = 'local-swarm/nemochonk-muse-swarm' if muse else 'local-swarm/nemochonk-swarm'
+    route = 'local-swarm/' + swarm.SWARM_MODELS[group]
     body = dict(model=route, temperature=0, reasoning_effort=swarm.REASONING,
                 max_tokens=swarm.COORDINATOR_OUTPUT, stream=True, stream_options=dict(include_usage=True))
     if client_tool:
@@ -194,7 +193,7 @@ def check(group, padding=0, sample='', case='review'):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--engine', choices=['qwen4', 'muse'], required=True)
+    parser.add_argument('--engine', choices=['muse', 'qwen4'], help='Omit to check the default alias')
     parser.add_argument('--padding', type=int, default=0, help='Extra coordinator-only filler words')
     parser.add_argument('--sample', default='', help='Distinct trial ID when using padding')
     mode = parser.add_mutually_exclusive_group()

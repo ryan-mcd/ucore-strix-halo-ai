@@ -59,7 +59,7 @@ class SwarmRoute(unittest.TestCase):
         general, internal = config['governance']['virtual_keys']
         def grants(client):
             return {g['provider']: g['allowed_models'] for g in client['provider_configs']}
-        self.assertEqual(grants(general)['local-swarm'], [api.MODEL, api.MUSE_MODEL])
+        self.assertEqual(grants(general)['local-swarm'], [api.MODEL, api.QWEN_MODEL, api.MUSE_MODEL])
         self.assertIn(swarm.MUSE, grants(general)['local-chat'])
         self.assertNotIn(swarm.MUSE_ID, grants(general)['local-chat'])
         self.assertEqual(grants(internal), {'local-chat': [swarm.NEMO, swarm.MUSE_ID],
@@ -110,7 +110,7 @@ class SwarmRoute(unittest.TestCase):
                 self.assertEqual(network['default_request_timeout_in_seconds'], 7200)
                 self.assertEqual(network['stream_idle_timeout_in_seconds'], 3600)
             self.assertEqual(provider['network_config']['base_url'], f'http://127.0.0.1:{api.PORT}')
-            self.assertEqual(provider['keys'][0]['models'], [api.MODEL])
+            self.assertEqual(provider['keys'][0]['models'], [api.MODEL, api.QWEN_MODEL])
             self.assertEqual(provider['keys'][0]['value'], 'env.AI_BOX_SWARM_KEY')
             self.assertEqual(set(provider['custom_provider_config']['allowed_requests']),
                              {'list_models', 'chat_completion', 'chat_completion_stream'})
@@ -250,6 +250,32 @@ class SwarmHTTP(unittest.TestCase):
         workers = [c.args[2] for c in worker.call_args_list]
         self.assertCountEqual([('FIRST' in p, 'LAST' in p) for p in workers], [(True, False), (False, True)])
         self.assertTrue(all(len(p.encode()) + swarm.WORKER_OUTPUT < swarm.WORKER_CONTEXT for p in workers))
+
+    def test_default_tracks_installed_muse_and_explicit_routes_keep_their_workers(self):
+        catalog = {'models': {swarm.WORKER_ID: {'concurrencyLimit': 2}}}
+        self.assertEqual(api.worker_profiles(catalog), {
+            api.MODEL: (2, swarm.WORKER), api.QWEN_MODEL: (2, swarm.WORKER)})
+        catalog['alternateWorker'] = swarm.MUSE_ID
+        catalog['models'][swarm.MUSE_ID] = {'concurrencyLimit': 4}
+        self.server.profiles = api.worker_profiles(catalog)
+        self.assertEqual(self.server.profiles[api.MODEL], (4, swarm.MUSE_WORKER))
+        self.assertEqual(self.server.profiles[api.MODEL], self.server.profiles[api.MUSE_MODEL])
+        self.assertEqual(self.server.profiles[api.QWEN_MODEL], (2, swarm.WORKER))
+        discovered = {row['id'] for row in json.loads(self.send()[1])['data']}
+        self.assertEqual(discovered, {'nemochonk-swarm', 'nemochonk-muse-swarm', 'nemochonk-qwen4-swarm'})
+        omp = (ROOT / 'examples/omp/models.yml').read_text()
+        for example, expected in [('swarm', swarm.MUSE_WORKER), ('swarm-muse', swarm.MUSE_WORKER),
+                                  ('swarm-qwen4', swarm.WORKER)]:
+            body = json.loads((ROOT / f'examples/requests/{example}.json').read_text())
+            self.assertIn('id: ' + body['model'], omp)
+            model = body['model'].removeprefix('local-swarm/')
+            plan = delegation([dict(section=1, task='review')])
+            with patch.object(swarm, 'exchange', side_effect=[reply(calls=[plan]), reply('ok')]), \
+                    patch.object(swarm, 'complete', return_value=('brief', dict(truncated=False))) as worker:
+                status, data = self.send(dict(body, model=model, stream=False))
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(data)['model'], model)
+                self.assertEqual([c.args[1] for c in worker.call_args_list], [expected])
 
     def test_muse_delegation_is_opt_in_and_bounded(self):
         body = json.loads((ROOT / 'examples/requests/swarm-muse.json').read_text())
