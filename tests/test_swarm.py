@@ -164,11 +164,15 @@ class Swarm(unittest.TestCase):
                 configure.pair(catalog, wrong, route)
         catalog['coResident'] = [swarm.NEMO, swarm.QWEN]
         catalog['models'][swarm.QWEN]['concurrencyLimit'] = 10
+        worker['ttl'] = 300
+        catalog['models'][swarm.QWEN]['ttl'] = 300
         configure.pair(catalog, profiles, route)
         self.assertEqual(catalog['coResident'], [swarm.NEMO, swarm.WORKER_ID])
         self.assertEqual(catalog['models'][swarm.NEMO]['ttl'], 0)
         self.assertNotIn('concurrencyLimit', catalog['models'][swarm.QWEN])
         alias = catalog['models'][swarm.WORKER_ID]
+        self.assertEqual(alias['ttl'], 0)
+        self.assertEqual(catalog['models'][swarm.QWEN]['ttl'], 300)
         self.assertEqual(alias['concurrencyLimit'], 4)
         self.assertIn('--worker-sessions 4', alias['cmd'])
         self.assertIn(swarm.WORKER_ID, route['providers']['local-agent']['models'])

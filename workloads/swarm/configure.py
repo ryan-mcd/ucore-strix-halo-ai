@@ -13,6 +13,7 @@ sys.path.append('/usr/share/ai-box')
 from swarm import DEFAULT_SLOTS, MUSE, MUSE_ID, NEMO, QWEN, SLOTS, WORKER_ID
 
 PAIR = [NEMO, WORKER_ID]
+RESIDENT_TTL = 0  # No idle expiry. llama-swap still evicts incompatible engines.
 WORKER_CMD = './.local/bin/serve-gufo --worker-sessions {slots} ${{MODEL_ID}} ${{PORT}}'
 
 
@@ -46,11 +47,14 @@ def pair(catalog, profiles, route, slots=DEFAULT_SLOTS):
     if WORKER_ID not in agents:
         agents.append(WORKER_ID)
     catalog['coResident'] = PAIR
-    models[NEMO]['ttl'] = 0
+    models[NEMO]['ttl'] = RESIDENT_TTL
     models[WORKER_ID] = dict(cmd=WORKER_CMD.format(slots=slots),
                              cmdStop='./.local/bin/serve-gufo --stop ${MODEL_ID}',
                              network='router', checkEndpoint='/ready',
-                             ttl=profile.get('ttl', 900), concurrencyLimit=slots)
+                             ttl=RESIDENT_TTL, concurrencyLimit=slots)
+    # Refresh an installed alternate even when --muse-slots is omitted.
+    if catalog.get('alternateWorker') == MUSE_ID and MUSE_ID in models:
+        models[MUSE_ID]['ttl'] = RESIDENT_TTL
 
 
 def add_muse(catalog, route, slots):
@@ -71,7 +75,7 @@ def add_muse(catalog, route, slots):
     catalog['alternateWorker'] = MUSE_ID
     models[MUSE_ID] = dict(cmd=prefix + str(slots) + ' ${PORT}',
                            cmdStop=prefix + str(slots) + ' --stop',
-                           network='router', checkEndpoint='/health', ttl=900,
+                           network='router', checkEndpoint='/health', ttl=RESIDENT_TTL,
                            concurrencyLimit=slots)
 
 

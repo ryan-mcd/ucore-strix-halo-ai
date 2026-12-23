@@ -34,7 +34,7 @@ def pull_image():
 def idle():
     result = subprocess.run([server.PODMAN, 'container', 'exists', server.CONTAINER + '-worker'])
     if result.returncode != 1:
-        raise ValueError('Wait for the Muse worker to unload and verify Podman is available')
+        raise ValueError('Swap out the Muse worker and verify Podman is available')
 
 
 def check_image(image):

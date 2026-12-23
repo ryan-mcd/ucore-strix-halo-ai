@@ -6,7 +6,7 @@ The launcher also sets `--ctx 262144 --kv-tokens 1048576` so the four-worker lim
 
 ## Install and select
 
-Start with the [four-worker swarm](../swarm/README.md#add-muse-glimmer-workers). Run from this checkout as the serving account. Schedule a quiet period, let the worker expire, and leave NemoChonk loaded. For upgrades, update the host Bifrost helper, the swarm CLI and the API adapter as described in the swarm setup. Restarting the gateway interrupts requests. The two Meta downloads need about 17.6 GB plus temporary range files. Keep the existing Unsloth files for direct chat and rollback.
+Start with the [four-worker swarm](../swarm/README.md#add-muse-glimmer-workers). Run from this checkout as the serving account. Schedule a quiet period. If Muse is loaded as a worker, send a Qwen4 worker request to swap it out and keep NemoChonk loaded. Workers have no idle expiry. For upgrades, update the host Bifrost helper, the swarm CLI and the API adapter as described in the swarm setup. Restarting the gateway interrupts requests. The two Meta downloads need about 17.6 GB plus temporary range files. Keep the existing Unsloth files for direct chat and rollback.
 
 ```sh
 umask 077
@@ -18,7 +18,7 @@ python3 -I workloads/swarm/io_report.py
 
 [Installation](install.py) verifies both files against [the pinned manifest](assets.json), checks the four-worker catalog and runs the tokenizer check without a network or GPU. It pulls the GHCR manifest pinned in `IMAGE` if absent and checks its digest before using it. If the package is private, authenticate to GHCR as the serving account with read access before installing. A failed pull or check leaves the existing selection in place. It backs up a changed launcher under `~/.local/share/ai-box/libosmos/` and records the immutable local image ID there. On this release the Unsloth target passes the tokenizer check but GPU startup fails on missing RoPE metadata. Test a real request after every update.
 
-To revert, wait for the worker to unload and run `python3 -I workloads/libosmos/install.py --restore`. This removes the selector. The next four-worker request starts llama.cpp. No gateway restart, route edit, Pi model entry or OS image update is required.
+To revert, swap out the Muse worker first and run `python3 -I workloads/libosmos/install.py --restore`. This removes the selector. The next four-worker request starts llama.cpp. No gateway restart, route edit, Pi model entry or OS image update is required.
 
 ## Verify capacity
 

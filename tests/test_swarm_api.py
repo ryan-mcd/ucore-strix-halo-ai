@@ -39,7 +39,13 @@ class SwarmRoute(unittest.TestCase):
             self.assertEqual(catalog['models'][swarm.WORKER_ID]['concurrencyLimit'], 3)
             self.assertEqual(catalog['alternateWorker'], swarm.MUSE_ID)
             self.assertIn(f'--worker-slots {slots}', catalog['models'][swarm.MUSE_ID]['cmd'])
-            llama_swap.render(dict(route, swarm=True), catalog, 'test')
+            rendered, _, _ = llama_swap.render(dict(route, swarm=True), catalog, 'test')
+            for worker in (swarm.WORKER_ID, swarm.MUSE_ID):
+                self.assertEqual(rendered['models'][worker]['ttl'], 0)
+        catalog['models'][swarm.MUSE_ID]['ttl'] = 5400
+        configure.pair(catalog, {'models': {swarm.QWEN: profile, swarm.NEMO: NEMO_PROFILE}}, route, slots=3)
+        self.assertEqual(catalog['models'][swarm.MUSE_ID]['ttl'], 0)
+        self.assertEqual(swarm.muse_limit(catalog), 3)
         config = bifrost.configuration(**route, swarm=True)
         for gateway in (config, bifrost.configuration(**route)):
             providers = gateway['providers']
