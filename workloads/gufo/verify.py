@@ -110,6 +110,8 @@ def check_model(model, base, client, port, profile):
     assert len(slots) == sessions and all(s['n_ctx'] == context for s in slots), slots
     before = metrics(router_pid, port)
     if model == gufo_profiles.NEMO:
+        if vision:
+            check_vision(model, base, client)
         assert speculative == 'mtp'
         reasoning = answer['usage']['completion_tokens_details']['reasoning_tokens']
         assert reasoning > 0, 'NemoChonk did not produce reasoning tokens'
@@ -121,7 +123,7 @@ def check_model(model, base, client, port, profile):
         accepted = 'llamacpp:spec_decode_num_accepted_tokens_total'
         assert after[accepted] > before[accepted], 'MTP accepted no tokens'
         return dict(model=model, context=context, sessions=sessions, speculative=speculative,
-                    accepted_tokens=after[accepted] - before[accepted], arithmetic=True,
+                    accepted_tokens=after[accepted] - before[accepted], arithmetic=True, vision=vision,
                     shared_network=True, engine_host_port_closed=True,
                     reasoning_effort='high', reasoning_tokens=reasoning, seconds=round(time.monotonic() - start, 2))
     barrier = threading.Barrier(sessions)
@@ -265,6 +267,10 @@ def main():
     installed = gufo_profiles.read(Path.home() / '.local/share/ai-box/gufo/profiles.json')
     profiles = gufo_profiles.select(installed['models'], args.model)
     models = args.model or list(profiles)
+    qwen = 'qwen4-35b-a3b'
+    if qwen in profiles and qwen in catalog.get(qwen + '-worker', {}).get('aliases', []):
+        profiles[qwen + '-1m'] = profiles.pop(qwen)
+        models = [qwen + '-1m' if name == qwen else name for name in models]
     if not args.model and len(models) > 1:
         models.append(models[0])  # Exercise unloading and reloading the first model.
     report = {'at': datetime.now(timezone.utc).isoformat(), 'checks': []}

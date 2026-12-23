@@ -20,7 +20,7 @@ WORKER = QWEN + '-worker'
 
 
 def asset_model(model):
-    return QWEN if model == WORKER else model
+    return QWEN if model in (WORKER, QWEN + '-1m') else model
 
 
 def select_profile(models, model, worker_sessions):

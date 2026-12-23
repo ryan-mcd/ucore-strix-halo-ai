@@ -22,6 +22,7 @@ NEMO = gufo_profiles.NEMO
 CHAT = ['chat_completion', 'chat_completion_stream']
 OPERATIONS = ['chat_completion', 'chat_completion_stream', 'responses', 'responses_stream']
 LAUNCH = './.local/bin/serve-gufo ${MODEL_ID} ${PORT}'
+QWEN = 'qwen4-35b-a3b'
 
 
 def merge(route, catalog, models):
@@ -45,6 +46,8 @@ def merge(route, catalog, models):
             chat['models'].append(NEMO)
     catalog.setdefault('models', {})
     for name, profile in models.items():
+        if name == QWEN and name in catalog['models'].get(QWEN + '-worker', {}).get('aliases', []):
+            name += '-1m'
         existing = catalog['models'].get(name)
         # Migrate only the known predecessor for this public ID.
         migrating = (name == NEMO and existing is not None
@@ -65,8 +68,9 @@ def merge(route, catalog, models):
 def snapshot(profiles, catalog, installed):
     """Keep earlier selections, including operator profiles outside this checkout."""
     models = dict(profiles['models'])
-    kept = [name for name, entry in catalog['models'].items()
-            if entry.get('cmd') == LAUNCH and name not in models]
+    installed_ids = {QWEN if name == QWEN + '-1m' else name
+                     for name, entry in catalog['models'].items() if entry.get('cmd') == LAUNCH}
+    kept = sorted(installed_ids.difference(models))
     if kept:
         previous = gufo_profiles.read(installed)
         if previous['runtime'] != profiles['runtime']:

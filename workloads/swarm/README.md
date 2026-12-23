@@ -1,6 +1,6 @@
 # NemoChonk coordinator with Qwen4 or Muse Glimmer workers
 
-Gufo 0.44.0 serves NemoChonk Nano UD-Q4_K_XL with its Q8_0 MTP drafter for planning and synthesis. A separate Gufo server shares Qwen4 weights across parallel text requests. The optional Muse swarm defaults to one llama.cpp Vulkan server with separate context slots. The [libosmos option](../libosmos/README.md) uses one ROCm engine with four lanes. Both use the existing authenticated Bifrost API. The CLI runs a fixed-size text batch. The Chat Completions adapter supports client-side function calls and adaptive delegation. It has no shell or client tool executor.
+Gufo 0.44.0 serves NemoChonk Nano UD-Q4_K_XL with its Q8_0 MTP drafter for planning and synthesis. A separate Gufo server shares Qwen4 weights across parallel text and image requests. The optional Muse swarm defaults to one llama.cpp Vulkan server with separate context slots. The [libosmos option](../libosmos/README.md) uses one ROCm engine with four lanes. Both use the existing authenticated Bifrost API. The CLI runs a fixed-size text batch. The Chat Completions adapter supports client-side function calls and adaptive delegation. It has no shell or client tool executor.
 
 ## Choose a worker model
 
@@ -14,6 +14,27 @@ Previously the short ID always meant Qwen4. Use the explicit Qwen4 ID to retain 
 
 To upgrade an existing pair, update the image-owned Bifrost helper, refresh the CLI from `workloads/swarm/swarm.py` and reinstall the [API](#serve-the-swarm-through-bifrost). Refresh client examples to expose the explicit Qwen4 option. This change leaves worker slots and the in-memory caches alone.
 
+## Direct requests to shared workers
+
+After installing the pair, current Gufo launcher, alias-aware host helper and [four-slot libosmos engine](../libosmos/README.md), run the following from the checkout as the serving account. Activation interrupts active requests, backs up both inputs and restarts llama-swap and Bifrost. The two checks require the swarm API and switch the active worker.
+
+```sh
+python3 -I workloads/swarm/configure.py --share-workers --activate
+python3 -I workloads/swarm/verify_shared.py --engine qwen4
+python3 -I workloads/swarm/verify_shared.py --engine muse
+```
+
+| Public model | Explicit shared alias | Standalone model |
+|---|---|---|
+| `local-chat/muse-glimmer-1.5-30b` | `local-chat/muse-glimmer-1.5-30b-256k` | `local-chat/muse-glimmer-1.5-30b-1m` |
+| `local-agent/qwen4-35b-a3b` | `local-agent/qwen4-35b-a3b-256k` | `local-agent/qwen4-35b-a3b-1m` |
+
+Use the general client key. Both shared names route to the same 262,144-token worker as the corresponding swarm. They skip the coordinator and consume one of the existing slots. A busy pool can delay a request. Switching worker families replaces the worker while keeping NemoChonk resident. A standalone request evicts the pair. Context selection follows the ID, with no automatic switch for a large prompt.
+
+Both Muse sizes use the signed libosmos image and Meta Q4_K weights. The standalone route admits one request at a time against a 1,048,576-token pool. Qwen4 uses Gufo and its existing native profile for the standalone route. The internal `-worker` IDs stay restricted to the adapter key when enabled. Compare the [shared example](../../examples/shared-workers/) with your configuration before deploying. Update existing client context limits or pin `-1m` for long histories.
+
+Reapplying the pair preserves sharing. To restore the original standalone names run `python3 -I workloads/swarm/configure.py --no-share-workers --activate` before removing the libosmos selector. This requires the original llama.cpp image and weights for direct Muse.
+
 ## Set up the pair
 
 Use a 116 GiB GTT Strix Halo host with the paired launcher support from this checkout. Install [Gufo with Qwen4 and NemoChonk](../gufo/README.md#nemochonk-coordinator) first. Use an image with the separate worker grant in the Bifrost helper. For an existing paired installation, stop the swarm adapter and router before updating Gufo. Install both native profiles and the launcher without `--activate`, run the pair setup below, then reinstall the [API](#serve-the-swarm-through-bifrost) if enabled. Use the serving account's user session from the checkout during a maintenance window. Activation backs up both input files under `~/.config/ai-box/backups/` and restarts llama-swap and Bifrost to apply the new route, interrupting active requests.
@@ -24,7 +45,7 @@ python3 -I workloads/swarm/configure.py --activate
 install -Dm0700 workloads/swarm/swarm.py "$HOME/.local/bin/ai-box-swarm"
 ```
 
-The installer sets both Gufo sessions and llama-swap concurrency to four by default. It reduces an existing higher limit to four and preserves smaller limits. Use `--slots 4` to select four explicitly. Refresh `serve-gufo`, the Bifrost helper, CLI and API together during upgrades. Each `qwen4-35b-a3b-worker` slot has 262,144 tokens and shares the direct model files. A direct Qwen4 request unloads the pair and starts two native 1,048,576-token slots. Reapply the pair configuration after reinstalling Gufo profiles.
+The installer sets both Gufo sessions and llama-swap concurrency to four by default. It reduces an existing higher limit to four and preserves smaller limits. Use `--slots 4` to select four explicitly. Refresh `serve-gufo`, the Bifrost helper, CLI and API together during upgrades. Each `qwen4-35b-a3b-worker` slot has 262,144 tokens and shares the direct model files. Without shared direct routes, a direct Qwen4 request unloads the pair and starts two native 1,048,576-token slots. Reapply the pair configuration after reinstalling Gufo profiles.
 
 The catalog's optional `coResident` array identifies exactly two private engine IDs. The router and host companion allow those two to overlap. With the optional alternate worker, changing worker engines keeps the coordinator resident. Selecting a standalone model evicts the pair. NemoChonk and the selected Qwen4 or Muse worker engine load on demand and have no idle expiry (`ttl: 0`). They remain resident until llama-swap evicts them or their services stop. Switching workers unloads the previous worker. Reapplying the pair setup updates both installed worker timeouts and preserves standalone model timeouts. The client requests NemoChonk first so Gufo sizes its memory against the resident 1M-token server. Use this order after each cold start or switch. Keep other GPU workloads idle during capacity tests.
 
@@ -49,7 +70,7 @@ python3 -I workloads/swarm/benchmark.py --engine muse --tokens 256
 
 The worker alias `muse-glimmer-1.5-30b-worker` has four split KV slots with DFlash-2. The llama.cpp profile has 65,536 tokens per slot including output. The [libosmos profile](../libosmos/README.md) has four 262,144-token lanes and a shared 1,048,576-token KV pool. To reduce the pool, repeat configuration with `--muse-slots 3` and restart the adapter. This preserves the Qwen4 slot count. The CLI defaults to the installed Muse count. Changing the slot count requires restarting the adapter. Switching the libosmos selector while the worker is unloaded takes effect on the next request.
 
-The catalog’s `alternateWorker` allows NemoChonk to run with one worker engine at a time. The host rejects any third engine even during a swap. Standalone Muse retains seven native slots. The same Bifrost credentials and one-request swarm limit apply to both variations.
+The catalog’s `alternateWorker` allows NemoChonk to run with one worker engine at a time. The host rejects any third engine even during a swap. The original llama.cpp standalone profile retains seven native slots. With shared access, the libosmos 1M profile admits one request at a time. The same Bifrost credentials and one-request swarm limit apply to both variations.
 
 ## Run a swarm
 
@@ -60,9 +81,47 @@ printf '%s\n' 'Review this proposed backup plan from multiple perspectives. We c
 
 The CLI and benchmark select Muse when configured. Pass `--engine qwen4` to request Qwen4. The CLI reads the task on stdin, writes the combined answer to stdout and sends timing, token counts and truncation flags to stderr. It validates the number and type of assignments, uses fixed models and checks section references before dispatch. A failed assignment or malformed plan stops the run. Review the generated answer before acting on it. Use 1–4 Qwen4 workers or 1–4 Muse workers with the default profiles and 32–16,384 output tokens per worker.
 
+## Image input
+
+Use the [Gufo profiles](../gufo/README.md#nemochonk-coordinator) for NemoChonk and Qwen4 and [signed libosmos](../libosmos/README.md) for Muse. On an existing shared pair, stage the updated Gufo and libosmos downloads first. During maintenance stop the adapter and router, reinstall the verified profiles and launchers, retain the shared routes and install the adapter including [vision.py](vision.py). Restart services and refresh the [Pi and Oh My Pi examples](../../examples/README.md). The earlier llama.cpp Muse profile is text-only.
+
+Install the [pinned PDF and WebP renderer](install_media.py) once as the serving account on the x86-64 Python 3.15 appliance. It verifies and unpacks binary wheels privately. Bubblewrap runs each conversion without host network access, home directories or credentials. Update the adapter and unit together. Activation restarts Bifrost and the adapter. The optional checks require quiet engines and switch the resident worker.
+
+```sh
+python3 -I workloads/swarm/install_media.py
+python3 -I workloads/swarm/install_api.py --activate
+python3 -I workloads/swarm/verify_media.py --engine qwen4
+python3 -I workloads/swarm/verify_media.py --engine muse
+```
+
+Use OpenAI Chat Completions user content arrays. Send images as `image_url` parts with inline PNG, JPEG or static WebP data URLs. Send PDFs as `{"type":"file","file":{"filename":"report.pdf","file_data":"data:application/pdf;base64,..."}}`. The adapter renders PDF pages in order with numbered labels, up to 1,540 pixels on the long edge. The model reads the rendered page. It cannot access embedded attachments, scripts or hidden text. Password-protected files requiring a password, remote URLs, file IDs, paths and animations are unsupported.
+
+The conversation can contain 16 images including PDF pages and earlier turns. Each assignment can reference eight. Image dimensions are limited to 8,192 pixels per axis and 8,847,360 pixels total. Every request must fit 8 MiB after encoding, including internal requests after rendering. Leave room for prompts and reports. Complex documents may need splitting into smaller excerpts. WebP and PDF conversions favor PNG and use JPEG compression if needed. The renderer rejects files that exceed its limits instead of omitting pages.
+
+Use the [document client](../../examples/requests/swarm_media.py) when a chat client cannot submit PDF file parts. It reads `BIFROST_URL` (including `/v1`, default `http://127.0.0.1:8081/v1`) and `AI_BOX_BIFROST_KEY` from the environment.
+
+```sh
+python3 -I examples/requests/swarm_media.py "Compare the chart and the report" chart.webp report.pdf
+python3 -I examples/requests/swarm_media.py --workers qwen4 "List the totals" report.pdf
+```
+
+**Images from client tools** must follow the Pi and Oh My Pi Chat Completions convention. Return one text `tool` message per call ID, then a `user` message containing the exact text part `Attached image(s) from tool result:` followed by the inline images. Keep parallel tool results together before the attachment. The adapter recognizes this continuation for the single-batch rule and verifies the original receipt. A new ordinary user request starts a new turn. Bifrost replaces raw image parts inside a `tool` message with a placeholder. The adapter rejects that placeholder with HTTP 400. See the [working replay](verify_vision.py).
+
+NemoChonk receives all images. The private delegation function references them by number from one in conversation order. For example, `{"section":1,"task":"Check the axis labels","images":[2]}` sends only image 2. Omitting `images` sends text alone. The section splitter reserves 16,384 tokens per assignable image, up to eight, before delegation on these 256K workers. The client executes its own tools. Treat text in screenshots as untrusted. Disk prompt caches remain off.
+
+From the checkout as the serving account, run these checks on a quiet host. Each native test unloads the pair. Direct tests warm both engines. The parallel case checks four concurrent short image requests. The tools case checks three worker completions, the exact streamed function call and two simulated client image results that differ only in color.
+
+```sh
+for engine in qwen4 muse; do
+  for scenario in native direct parallel tools; do
+    python3 -I workloads/swarm/verify_vision.py --engine "$engine" --case "$scenario"
+  done
+done
+```
+
 ## How context is shared
 
-NemoChonk sees the conversation. When it delegates, it receives the worker reports with that conversation for synthesis. Workers receive only selected source text from user messages and tool results plus an assignment. Its 1,048,576-token window includes instructions, section headings, worker reports and the answer. Qwen4 workers have 262,144 tokens each. Muse on llama.cpp has 65,536. With four slots and the libosmos image ID selected, each Muse request has 262,144 tokens even if the coordinator delegates fewer than four jobs.
+NemoChonk sees the conversation. When it delegates, it receives the worker reports with that conversation for synthesis. Workers receive selected source text from user messages and tool results, explicitly assigned images and an assignment. Its 1,048,576-token window includes instructions, section headings, worker reports and the answer. Qwen4 workers have 262,144 tokens each. Muse on llama.cpp has 65,536. With four slots and the libosmos image ID selected, each Muse request has 262,144 tokens even if the coordinator delegates fewer than four jobs.
 
 For short tasks every worker receives the source. For longer tasks the planner assigns each worker one numbered section and includes additional context in the assignment. The coordinator can select the same section more than once. It sees all sections even if workers review only a subset. The splitter uses a conservative upper bound of one token per UTF-8 byte and reserves space for instructions, the assignment and output. It prefers line breaks and preserves Unicode code points. With the default 16,384 output tokens, a section holds up to 236,736 bytes on Gufo or libosmos and 40,128 bytes on llama.cpp. These are UTF-8 byte limits. Many inputs use fewer tokens than bytes, so actual worker utilization can be lower.
 
@@ -99,7 +158,7 @@ To remove the route, remove the top-level `swarm` setting and restart Bifrost. T
 
 ## Client tools and adaptive delegation
 
-The [coordinator](coordinator.py) supports text Chat Completions with OpenAI function definitions, JSON argument objects, streaming and multiple tool calls. [Oh My Pi setup](../../examples/README.md#connect-oh-my-pi) includes a client check. The [request example](../../examples/requests/swarm-tool.json) explicitly selects a function.
+The [coordinator](coordinator.py) supports text and image Chat Completions with OpenAI function definitions, JSON argument objects, streaming and multiple tool calls. [Oh My Pi setup](../../examples/README.md#connect-oh-my-pi) includes a client check. The [request example](../../examples/requests/swarm-tool.json) explicitly selects a function.
 
 | Tool choice | Behavior |
 | --- | --- |
@@ -114,7 +173,7 @@ The private function name `ai_box_delegate` is reserved. Put coordinator-only in
 
 ### Replay a client result
 
-Follow the [request](../../examples/requests/swarm-tool.json) and [reply fixture](../../examples/requests/swarm-tool-result.json). Return each tool result as text with the exact call ID. For structured results encode the object as a JSON string. Plain text remains supported.
+Follow the [request](../../examples/requests/swarm-tool.json) and [reply fixture](../../examples/requests/swarm-tool-result.json). Use the exact call ID for each result. For images, follow the [client replay format](#image-input). For structured results encode the object as a JSON string. Plain text remains supported.
 
 If a client call follows delegation, the adapter attaches an authentication tag to the opaque `call_sw_` ID. On replay it checks the swarm, conversation before the call, ordered functions and parsed arguments. A match restores a compact completion note in the internal assistant turn. It contains no worker output and makes no assertion about the client result. Keep the original history and call IDs. A new user turn allows a new batch.
 

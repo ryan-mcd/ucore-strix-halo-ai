@@ -20,6 +20,8 @@ llama-swap.json
 **/llama-swap/config.yaml
 !examples/ai-box/bifrost-backend.json
 !examples/ai-box/llama-swap/config.json
+!examples/shared-workers/bifrost-backend.json
+!examples/shared-workers/llama-swap/config.json
 api-key
 .venv/
 __pycache__/

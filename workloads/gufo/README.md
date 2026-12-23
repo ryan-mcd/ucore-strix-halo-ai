@@ -1,6 +1,6 @@
 # Gufo models through llama-swap
 
-This operator-managed workload runs Gufo behind the image's llama-swap Quadlet and Bifrost gateway. The four Qwen and Inkling profiles use DFlash2 and vision. Text-only NemoChonk uses MTP. All request native context per session. Qwen4 and Inkling each use two 1,048,576-token slots. Qwen3.8 27B uses four 262,144-token slots and Flash Next uses two 262,144-token slots. See [native context verification](../../../ucore-strix-halo-ai-docs/knowledge/operations/gufo.md#native-context-verification) for the limits of the measurements.
+This operator-managed workload runs Gufo behind the image's llama-swap Quadlet and Bifrost gateway. The four Qwen and Inkling profiles use DFlash2 and vision. NemoChonk uses MTP and vision. All request native context per session. Qwen4 and Inkling each use two 1,048,576-token slots. Qwen3.8 27B uses four 262,144-token slots and Flash Next uses two 262,144-token slots. See [native context verification](../../../ucore-strix-halo-ai-docs/knowledge/operations/gufo.md#native-context-verification) for the limits of the measurements.
 
 | Bifrost model | Unsloth quantization | Model profile |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ Existing explicit providers, speech routing and unrelated catalog entries are pr
 
 ## NemoChonk coordinator
 
-The [Gufo model guide](https://github.com/gufo-org/gufo/blob/v0.44.0/docs/models/nemochonk-nano.md) pairs two `UD-Q4_K_XL` shards with a separate `Q8_0` MTP head. Keep all three files (56.91 GB). The Q8_0 file supplies speculative tokens. The old `UD-Q8_K_XL` target is unnecessary. This text-only profile configures ten slots with a 1,048,576-token context each. The swarm API admits one orchestration at a time.
+The [Gufo model guide](https://github.com/gufo-org/gufo/blob/v0.44.0/docs/models/nemochonk-nano.md) pairs two `UD-Q4_K_XL` shards with a separate `Q8_0` MTP head. The [Unsloth release](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/tree/25d0e9572ce7fec24a70273d1b1e745f5f052290) also supplies `mmproj-BF16.gguf` for images. Keep all four files (60.29 GB). The Q8_0 file supplies speculative tokens. The old `UD-Q8_K_XL` target is unnecessary. This multimodal profile configures ten slots with a 1,048,576-token context each. The swarm API admits one orchestration at a time.
 
 After pulling the pinned runtime above, run these commands as the serving account for a standalone installation.
 

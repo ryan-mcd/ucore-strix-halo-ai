@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent / 'gufo'), str(HERE.parent / 'muse')]
@@ -32,13 +33,14 @@ def pull_image():
 
 
 def idle():
-    result = subprocess.run([server.PODMAN, 'container', 'exists', server.CONTAINER + '-worker'])
-    if result.returncode != 1:
-        raise ValueError('Swap out the Muse worker and verify Podman is available')
+    for name in (server.CONTAINER + '-worker', server.CONTAINER):
+        result = subprocess.run([server.PODMAN, 'container', 'exists', name])
+        if result.returncode != 1:
+            raise ValueError('Swap out Muse and verify Podman is available')
 
 
-def check_image(image):
-    args = server.command(10001, 4, image)
+def check_image(image, config=None):
+    args = server.command(10001, 4, image, config=config)
     args[args.index('--network=container:ai-box-llama-swap')] = '--network=none'
     # --check reads the tokenizer without starting the GPU engine.
     args = [a for a in args if not a.startswith(('--device=', '--ulimit=memlock=', '--group-add='))]
@@ -49,13 +51,17 @@ def install(restore):
     idle()
     selector = server.OSMOS_ID
     llama_swap.private_dir(selector.parent)
+    catalog = Path.home() / '.config/ai-box/llama-swap/config.json'
+    model = (json.loads(llama_swap.private_read(catalog))['models'].get(server.WORKER, {})
+             if catalog.exists() else {})
     if restore:
+        if model.get('aliases'):
+            raise ValueError('Run swarm/configure.py --no-share-workers before restoring llama.cpp')
         selector.unlink(missing_ok=True)
         print('Restored llama.cpp for the next four-worker load')
         return
-    catalog = Path.home() / '.config/ai-box/llama-swap/config.json'
-    model = json.loads(llama_swap.private_read(catalog))['models'].get(server.WORKER, {})
-    if (model.get('cmd') != './.local/bin/serve-muse --worker-slots 4 ${PORT}'
+    if (model.get('cmd') not in ('./.local/bin/serve-muse --worker-slots 4 ${PORT}',
+                                 './.local/bin/serve-muse --libosmos --worker-slots 4 ${PORT}')
             or model.get('network') != 'router' or model.get('concurrencyLimit') != 4):
         raise ValueError('Configure the four-worker Muse swarm first')
     launcher = Path.home() / '.local/bin/serve-muse'
@@ -68,8 +74,14 @@ def install(restore):
             raise ValueError('Run workloads/libosmos/download_models.py to verify the Muse files')
     image = pull_image()
     idle()
-    check_image(image)
-    idle()
+    # Existing signed images have a text-only default. Validate the exact
+    # read-only override before replacing any live configuration.
+    with tempfile.TemporaryDirectory(dir=selector.parent) as temp:
+        config = Path(temp) / 'osmos.json'
+        bifrost.private_write(config, (HERE / 'osmos.json').read_text())
+        check_image(image, config)
+        idle()
+        config.replace(selector.with_name('osmos.json'))
     source = (HERE.parent / 'muse/serve_muse.py').read_text()
     if source != previous:
         backup = selector.parent / 'previous-launcher'

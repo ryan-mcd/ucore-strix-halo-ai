@@ -75,14 +75,24 @@ def backend_key(path):
 
 
 def render(route, catalog, key):
-    # Both services derive the exact same model IDs and port from the route.
+    # Aliases are public names for existing launchers, never additional ports.
     bifrost.configuration(**route)
     if not route.get('providers'):
         raise ValueError('llama-swap requires explicit Bifrost providers')
-    ids = {m for provider in route['providers'].values() for m in provider['models']}
+    advertised = {m for provider in route['providers'].values() for m in provider['models']}
     if (not isinstance(catalog, dict) or catalog.keys() - {'models', 'coResident', 'alternateWorker'}
             or ('alternateWorker' in catalog and 'coResident' not in catalog)
-            or not isinstance(catalog.get('models'), dict) or catalog['models'].keys() != ids):
+            or not isinstance(catalog.get('models'), dict)):
+        raise ValueError('Invalid llama-swap catalog')
+    ids = set(catalog['models'])
+    aliases = set()
+    for spec in catalog['models'].values():
+        names = spec.get('aliases', []) if isinstance(spec, dict) else []
+        if (not isinstance(names, list) or any(not isinstance(n, str) for n in names)
+                or len(names) != len(set(names)) or (ids | aliases).intersection(names)):
+            raise ValueError('Expected globally unique llama-swap aliases')
+        aliases.update(names)
+    if ids | aliases != advertised:
         raise ValueError('llama-swap models must exactly match the Bifrost model lists')
     if FIRST_PORT + len(ids) > 65536 or route['port'] in range(FIRST_PORT, FIRST_PORT + len(ids)):
         raise ValueError('Invalid or conflicting llama-swap engine port range')
@@ -92,11 +102,11 @@ def render(route, catalog, key):
     for port, name in enumerate(sorted(ids), FIRST_PORT):
         spec = catalog['models'][name]
         if (not isinstance(spec, dict) or spec.keys() - {'cmd', 'cmdStop', 'checkEndpoint',
-                                                        'useModelName', 'ttl', 'network', 'concurrencyLimit'}
+                                                        'useModelName', 'ttl', 'network', 'concurrencyLimit', 'aliases'}
                 or spec.get('network', 'host') not in ('router', 'host')
                 or not isinstance(spec.get('cmd'), str) or '${PORT}' not in spec['cmd']
                 or any(not isinstance(v, str) or not v.strip()
-                       for k, v in spec.items() if k not in ('ttl', 'concurrencyLimit'))
+                       for k, v in spec.items() if k not in ('ttl', 'concurrencyLimit', 'aliases'))
                 or type(spec.get('concurrencyLimit', 10)) is not int
                 or spec.get('concurrencyLimit', 10) < 1
                 or not re.fullmatch(r'/[A-Za-z0-9_./-]*', spec.get('checkEndpoint', '/health'))
@@ -116,6 +126,8 @@ def render(route, catalog, key):
         'maxRequestBodyMB': 8, 'captureBuffer': 0, 'metricsMaxInMemory': 1, 'logToStdout': 'none',
         'logLevel': 'warn', 'helpagent': {'disable': True}, 'models': models,
     }
+    if aliases:
+        config['includeAliasesInList'] = True
     if 'coResident' in catalog:
         pair = catalog['coResident']
         if (not isinstance(pair, list) or len(pair) != 2 or pair[0] == pair[1]

@@ -1,5 +1,6 @@
 """Exercise the gateway policy, operator install and HTTP adapter without a GPU."""
 import ast
+import base64
 import copy
 import io
 import json
@@ -22,12 +23,56 @@ with patch.object(sys, 'path', [str(ROOT / 'workloads/swarm'),
     import llama_swap
     import swarm
     import verify_delegation as probe
+    import verify_vision as visual
+    import vision
 
 
 NEMO_PROFILE = json.loads((ROOT / 'workloads/gufo/profiles' / (swarm.NEMO + '.json')).read_text())
 
 
 class SwarmRoute(unittest.TestCase):
+    def test_direct_requests_use_worker_ports_and_separate_native_profiles(self):
+        route = json.loads((ROOT / 'examples/routes/swap-only.json').read_text())
+        catalog = json.loads((ROOT / 'examples/ai-box/llama-swap/config.json').read_text())
+        profile = json.loads((ROOT / 'workloads/gufo/profiles/qwen4-35b-a3b.json').read_text())
+        configure.pair(catalog, {'models': {swarm.QWEN: profile, swarm.NEMO: NEMO_PROFILE}}, route)
+        configure.add_muse(catalog, route, 4)
+        route['swarm'] = True
+        original = copy.deepcopy((catalog, route))
+        for _ in range(2):
+            configure.direct_routes(catalog, route, True)
+        example = ROOT / 'examples/shared-workers'
+        self.assertEqual(catalog, json.loads((example / 'llama-swap/config.json').read_text()))
+        self.assertEqual(route, json.loads((example / 'bifrost-backend.json').read_text()))
+        config, auth, launchers = llama_swap.render(route, catalog, 'test')
+        self.assertTrue(config['includeAliasesInList'])
+        self.assertEqual(len(launchers), len(original[0]['models']))
+        self.assertEqual(config['routing'], llama_swap.render(original[1], original[0], 'test')[0]['routing'])
+        general, internal = bifrost.configuration(**route)['governance']['virtual_keys']
+        def grants(key, provider):
+            return next(g['allowed_models'] for g in key['provider_configs'] if g['provider'] == provider)
+        for provider, base in [('local-chat', swarm.MUSE), ('local-agent', swarm.QWEN)]:
+            worker = base + '-worker'
+            self.assertEqual(config['models'][worker]['aliases'], [base, base + '-256k'])
+            self.assertEqual(config['models'][worker]['useModelName'], worker)
+            self.assertIn(worker, grants(internal, provider))
+            self.assertNotIn(worker, grants(general, provider))
+            self.assertNotIn(base, config['models'])
+            for public in [base, base + '-256k', base + '-1m']:
+                self.assertIn(public, grants(general, provider))
+                self.assertNotIn(public, grants(internal, provider))
+        self.assertEqual(config['models'][swarm.MUSE + '-1m']['concurrencyLimit'], 1)
+        for aliases in ([swarm.NEMO], [swarm.MUSE], [swarm.QWEN] * 2, 'invalid', ['unknown']):
+            bad = copy.deepcopy(catalog)
+            bad['models'][swarm.WORKER_ID]['aliases'] = aliases
+            with self.assertRaises(ValueError):
+                llama_swap.render(route, bad, 'test')
+        configure.direct_routes(catalog, route, False)
+        self.assertEqual((catalog, route), original)
+        configure.add_muse(catalog, route, 3)
+        with self.assertRaisesRegex(ValueError, 'four libosmos'):
+            configure.direct_routes(catalog, route, True)
+
     def test_muse_option_preserves_qwen_and_limits_grants(self):
         route = json.loads((ROOT / 'examples/routes/swap-only.json').read_text())
         catalog = json.loads((ROOT / 'examples/ai-box/llama-swap/config.json').read_text())
@@ -226,6 +271,151 @@ class SwarmHTTP(unittest.TestCase):
             self.assertEqual(code, 502)
             self.assertNotIn(b'private', payload)
             self.assertFalse(self.server.busy.locked())
+
+    def test_inline_images_only_and_bounded_before_planning(self):
+        red = visual.picture('red')
+        url = red['image_url']['url']
+        bad = ['http://localhost/secret', 'file:///etc/hosts', 'data:image/png;base64,!',
+               url.replace('image/png', 'image/jpeg'), url[:-4], url + ' ']
+        examples = [[dict(role='user', content=[dict(type='image_url', image_url=dict(url=u))])]
+                    for u in bad]
+        examples += [[dict(role=role, content=[red]), dict(role='user', content='ok')]
+                     for role in ('system', 'developer', 'assistant')]
+        examples += [[dict(role='user', content=[red] * (vision.MAX_IMAGES - 1)), dict(role='user', content=[red] * 2)]]
+        with patch.object(swarm, 'exchange') as send:
+            for messages in examples:
+                code, payload = self.send(dict(self.body, messages=messages))
+                self.assertEqual(code, 400)
+                self.assertNotIn(b'base64', payload)
+            with patch.object(vision, 'MAX_PIXELS', 100):
+                self.assertEqual(self.send(dict(self.body, messages=[dict(role='user', content=[red])]))[0], 400)
+            send.assert_not_called()
+
+    def test_media_capacity_and_assignment_bounds(self):
+        pictures = [visual.picture('blue')] * 16
+        normalized, remaining = vision.normalize(pictures, 'user', vision.MAX_IMAGES)
+        self.assertEqual((normalized, remaining), (pictures, 0))
+        self.assertEqual(len(vision.select(pictures, list(range(9, 17)))), 16)
+        with self.assertRaises(ValueError):
+            vision.select(pictures, list(range(1, 10)))
+        schema = coordinator.delegation_tool(4, 1, 16)['function']['parameters']
+        refs = schema['properties']['assignments']['items']['properties']['images']
+        self.assertEqual((refs['maxItems'], refs['items']['maximum']), (8, 16))
+
+    def test_pdf_and_webp_are_rendered_in_order_without_file_access(self):
+        pdf = dict(type='file', file=dict(filename='ignored.pdf',
+                   file_data='data:application/pdf;base64,' + base64.b64encode(b'%PDF-1.7').decode()))
+        webp = dict(type='image_url', image_url=dict(
+            url='data:image/webp;base64,' + base64.b64encode(b'RIFF0000WEBP').decode()))
+        red, blue, green = [visual.picture(c) for c in ('red', 'blue', 'green')]
+        with patch.object(vision, 'render', side_effect=[[red], [blue, green]]) as decode:
+            messages = coordinator.history([dict(role='user', content=[webp, pdf])])
+            self.assertEqual(decode.call_args_list[0].args, (b'RIFF0000WEBP', 'webp', 16))
+            self.assertEqual(decode.call_args_list[1].args, (b'%PDF-1.7', 'pdf', 15))
+            self.assertEqual(vision.label(messages), [red, blue, green])
+            chunks = coordinator.sources(messages)
+            self.assertIn('[PDF page 2 of 2]', chunks[0])
+            self.assertNotIn('base64', chunks[0])
+            self.assertNotIn('ignored.pdf', str(messages))
+        bad = [dict(type='file', file=dict(file_id='abc')),
+               dict(type='file', file=dict(file_data='file:///tmp/x.pdf')),
+               dict(type='file', file=dict(file_data='data:application/pdf;base64,AAAA')),
+               dict(type='image_url', image_url=dict(url='data:image/webp;base64,AAAA'))]
+        with patch.object(vision, 'render') as decode:
+            for part in bad:
+                with self.assertRaises(ValueError):
+                    vision.normalize([part], 'user', 16)
+            with self.assertRaises(ValueError):
+                vision.normalize([pdf], 'system', 16)
+            decode.assert_not_called()
+
+    def test_renderer_is_isolated_and_output_revalidated(self):
+        with patch.object(vision, 'MEDIA', ROOT), patch.object(vision.subprocess, 'run') as run:
+            def renderer(cmd, **kwargs):
+                self.assertIn('--unshare-all', cmd)
+                self.assertIn('--disable-userns', cmd)
+                self.assertIn('--clearenv', cmd)
+                self.assertNotIn('--share-net', cmd)
+                self.assertEqual(kwargs['input'], b'example')
+                kwargs['stdout'].write(b'["https://invalid.test/image.png"]')
+                return SimpleNamespace(returncode=0)
+            run.side_effect = renderer
+            with self.assertRaisesRegex(ValueError, 'inline'):
+                vision.render(b'example', 'pdf', 1)
+
+    def test_selective_image_fanout_and_receipt_replay(self):
+        red, blue = visual.picture('red'), visual.picture('blue')
+        body = dict(self.body, stream=False, tools=[tool('read')],
+                    messages=[dict(role='user', content=[red, visual.text('compare'), blue])])
+        original = copy.deepcopy(body)
+        plan = delegation([dict(section=1, task='inspect', images=[2]), dict(section=1, task='text')])
+        replies = [reply(calls=[plan]), reply(calls=[call('read')])]
+        with patch.object(swarm, 'exchange', side_effect=replies) as gateway, \
+                patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as worker:
+            status, payload = self.send(body)
+            self.assertEqual(status, 200)
+            self.assertNotIn(b'base64', payload)
+            prompts = [c.args[2] for c in worker.call_args_list]
+            picture, = [x for x in prompts if isinstance(x, list)]
+            self.assertIn(blue, picture)
+            self.assertNotIn(red, picture)
+            self.assertNotIn('base64', next(x for x in prompts if isinstance(x, str)))
+            for req in gateway.call_args_list:
+                parts = req.args[1]['messages'][1]['content']
+                self.assertIn(blue, parts)
+                self.assertIn(red, parts)
+        self.assertEqual(body, original)
+        message = json.loads(payload)['choices'][0]['message']
+        body['messages'].extend([message, dict(role='tool', tool_call_id=message['tool_calls'][0]['id'],
+                                               content=[visual.picture('yellow')])])
+        for tamper in (False, True):
+            if tamper:
+                body['messages'][0]['content'][0] = blue
+            with patch.object(swarm, 'exchange', return_value=reply('ok')) as gateway:
+                self.assertEqual(self.send(body)[0], 200)
+                req = gateway.call_args.args[1]
+                self.assertEqual(req['tools'], body['tools'])
+                self.assertEqual(coordinator.RECEIPT in str(req['messages']), not tamper)
+
+    def test_client_tool_attachments_and_omitted_images(self):
+        prefix = [dict(role='user', content='audit')]
+        calls = [call('read')]
+        calls[0]['id'], = coordinator.batch_ids(swarm.WORKER, prefix, calls, 'f' * 16)
+        prefix.append(dict(role='assistant', tool_calls=calls, content=None))
+        result = dict(role='tool', tool_call_id=calls[0]['id'], content='swatch')
+        image = visual.picture('blue')
+        attached = dict(role='user', content=[visual.text(vision.TOOL_IMAGES), image])
+        client = coordinator.history([*prefix, result, attached])
+        self.assertEqual(client, coordinator.history([*prefix, dict(result, content=[visual.text('swatch'), image])]))
+        self.assertEqual(coordinator.resume_batch(client, swarm.WORKER), 'verified')
+        next_turn = dict(attached, content=[visual.text('new task'), image])
+        self.assertIsNone(coordinator.resume_batch([*prefix, result, next_turn], swarm.WORKER))
+        omitted = dict(result, content='[image/png, 852 bytes returned by the tool, not shown]')
+        with patch.object(swarm, 'exchange') as send:
+            self.assertEqual(self.send(dict(self.body, messages=[*prefix, omitted]))[0], 400)
+            send.assert_not_called()
+
+    def test_long_sections_keep_image_order_and_exclude_pixels(self):
+        red, blue = visual.picture('red'), visual.picture('blue')
+        parts = [visual.text('left' * 32000), red, visual.text('middle' * 24000), blue, visual.text('right')]
+        messages = coordinator.history([dict(role='user', content=parts)])
+        self.assertEqual(vision.label(messages), [red, blue])
+        chunks = coordinator.sources(messages, swarm.WORKER_CONTEXT - 2 * vision.IMAGE_BUDGET)
+        self.assertGreater(len(chunks), 1)
+        self.assertNotIn('base64', ''.join(chunks))
+        marked = messages[0]['content']
+        self.assertEqual([p for p in marked if p['type'] == 'image_url'], [red, blue])
+        self.assertIn('[Section 2]', vision.text(marked))
+        self.assertTrue(marked[-1]['text'].endswith('right'))
+
+    def test_invalid_image_references_fail_before_fanout(self):
+        body = dict(self.body, stream=False, messages=[dict(role='user', content=[visual.picture('red')])])
+        for refs in ([0], [2], [True], [1, 1], ['1'], '1', None, [{}]):
+            plan = delegation([dict(section=1, task='valid'), dict(section=1, task='invalid', images=refs)])
+            with patch.object(swarm, 'exchange', return_value=reply(calls=[plan])), \
+                    patch.object(swarm, 'complete') as worker:
+                self.assertEqual(self.send(body)[0], 502)
+                worker.assert_not_called()
 
     def test_large_history_coordinator_keeps_all_sections_and_workers_get_selected_text(self):
         body = dict(self.body, stream=False, messages=[

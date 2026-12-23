@@ -1,5 +1,5 @@
 [Unit]
-Description=NemoChonk text swarm with selectable workers
+Description=NemoChonk multimodal swarm with selectable workers
 After=ai-box-bifrost.service
 ConditionPathExists=%h/.config/ai-box/bifrost/swarm-key
 ConditionPathExists=%h/.config/ai-box/bifrost/swarm-client-key
@@ -10,10 +10,10 @@ Restart=on-failure
 RestartSec=10
 UMask=0077
 NoNewPrivileges=yes
-MemoryMax=192M
+MemoryMax=512M
 MemorySwapMax=0
 TasksMax=32
-RestrictAddressFamilies=AF_INET
+RestrictAddressFamilies=AF_INET AF_NETLINK
 LimitCORE=0
 
 [Install]

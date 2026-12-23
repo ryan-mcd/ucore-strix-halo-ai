@@ -19,8 +19,8 @@ STORE = Path('/var/models/llm')
 def profile():
     path = HERE.parent / 'gufo/profiles' / (MODEL + '.json')
     shared = gufo_profiles.validate(MODEL, gufo_profiles.read(path))
-    # The offline probe needs only the target shards, never the MTP sidecar.
-    files = [f for f in shared['files'] if f['path'] != shared.get('drafter')]
+    # The offline probe needs only the target shards, without MTP or vision.
+    files = [f for f in shared['files'] if f['path'] not in (shared.get('drafter'), shared.get('projector'))]
     spec = dict(model=shared['model'], context=shared['context'], sessions=1, files=files)
     if (len(files) != 2 or spec['model'] != files[0]['path']
             or len({(f['repo'], f['revision']) for f in files}) != 1

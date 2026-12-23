@@ -32,7 +32,7 @@ def model_id(name):
 
 def validate(name, profile):
     model_id(name)
-    if name == 'qwen4-35b-a3b-worker':
+    if name in ('qwen4-35b-a3b-worker', 'qwen4-35b-a3b-256k', 'qwen4-35b-a3b-1m'):
         raise ValueError('This ID is reserved for the Qwen4 swarm launcher')
     required = {'model', 'files', 'context', 'sessions'}
     optional = {'speculative', 'drafter', 'projector', 'ttl', 'memory_gib', 'cache_ram_bytes'}

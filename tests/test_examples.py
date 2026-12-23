@@ -78,24 +78,35 @@ class OperatorExamples(unittest.TestCase):
         providers = self.route('routes/remote-coding.json')
         self.assertEqual(providers['cuda-coding']['network_config']['base_url'],
                          'http://100.101.102.103:8080')
+        self.route('shared-workers/bifrost-backend.json')
         route = bifrost.backend_route()
-        route['providers']['local-chat']['models'].append(bifrost.MUSE_WORKER)
-        providers = bifrost.configuration(**route, swarm=True)['providers']
+        catalog = json.loads((EXAMPLES / 'shared-workers/llama-swap/config.json').read_text())
+        llama_swap.render(route, catalog, 'test')
+        general = bifrost.configuration(**route)['governance']['virtual_keys'][0]
+        grants = {g['provider']: g['allowed_models'] for g in general['provider_configs']}
         pi = json.loads((EXAMPLES / 'pi/models.json').read_text())['providers']
         self.assertEqual(set(pi), {'ai-box-lan', 'ai-box-tail'})
         for profile in pi.values():
             self.assertTrue(profile['baseUrl'].endswith(':8081/v1'))
             self.assertEqual(profile['apiKey'], '$AI_BOX_BIFROST_KEY')
-            expected = {'local-agent/' + name for name in providers['local-agent']['keys'][0]['models']}
-            expected.update(['local-chat/nemochonk-nano-95b-a7b-preview', 'local-swarm/nemochonk-swarm',
-                             'local-chat/muse-glimmer-1.5-30b', 'local-swarm/nemochonk-muse-swarm',
-                             'local-swarm/nemochonk-qwen4-swarm'])
+            expected = {provider + '/' + name for provider, names in grants.items()
+                        for name in names if provider != 'local-chat' or name.startswith(('muse-', 'nemochonk-'))}
             self.assertEqual({m['id'] for m in profile['models']}, expected)
             for entry in profile['models']:
                 provider, name = entry['id'].split('/')
-                self.assertIn(name, providers[provider]['keys'][0]['models'])
+                self.assertIn(name, grants[provider])
+                self.assertEqual(entry['input'], ['text', 'image'])
+                if name.startswith(('nemochonk-', 'muse-', 'qwen4-')):
+                    omp = (EXAMPLES / 'omp/models.yml').read_text()
+                    record = omp.split('      - id: ' + entry['id'] + '\n')[1].split('      - id:')[0]
+                    self.assertIn('input: [text, image]', record)
+                if name.startswith(('qwen4-', 'muse-')):
+                    expected_context = 1048576 if name.endswith('-1m') else 262144
+                    self.assertEqual(entry['contextWindow'], expected_context)
+                    self.assertIn(f'contextWindow: {expected_context}', record)
+                    self.assertEqual(entry['maxTokens'], 16384)
+                    continue
                 if provider != 'local-agent':
-                    self.assertEqual(entry['input'], ['text'])
                     self.assertEqual(entry['maxTokens'], 32768 if name.startswith('nemochonk-') else 16384)
                     self.assertEqual(entry['reasoning'], provider == 'local-chat')
                     if name == 'nemochonk-nano-95b-a7b-preview':

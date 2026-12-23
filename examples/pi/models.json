@@ -16,7 +16,35 @@
       "models": [
         {
           "id": "local-agent/qwen4-35b-a3b",
-          "name": "Qwen4 35B A3B",
+          "name": "Qwen4 35B A3B (shared 256K)",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 262144,
+          "maxTokens": 16384
+        },
+        {
+          "id": "local-agent/qwen4-35b-a3b-256k",
+          "name": "Qwen4 35B A3B (256K alias)",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 262144,
+          "maxTokens": 16384
+        },
+        {
+          "id": "local-agent/qwen4-35b-a3b-1m",
+          "name": "Qwen4 35B A3B (1M standalone)",
           "reasoning": true,
           "thinkingLevelMap": {
             "off": "none"
@@ -75,7 +103,8 @@
           "name": "NemoChonk Nano 95B A7B",
           "reasoning": true,
           "input": [
-            "text"
+            "text",
+            "image"
           ],
           "contextWindow": 1048576,
           "maxTokens": 32768,
@@ -85,7 +114,7 @@
         },
         {
           "id": "local-chat/muse-glimmer-1.5-30b",
-          "name": "Muse Glimmer 1.5 30B",
+          "name": "Muse Glimmer 1.5 30B (shared 256K)",
           "reasoning": true,
           "thinkingLevelMap": {
             "off": "low",
@@ -93,7 +122,40 @@
             "xhigh": "xhigh"
           },
           "input": [
-            "text"
+            "text",
+            "image"
+          ],
+          "contextWindow": 262144,
+          "maxTokens": 16384
+        },
+        {
+          "id": "local-chat/muse-glimmer-1.5-30b-256k",
+          "name": "Muse Glimmer 1.5 30B (256K alias)",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "low",
+            "minimal": null,
+            "xhigh": "xhigh"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 262144,
+          "maxTokens": 16384
+        },
+        {
+          "id": "local-chat/muse-glimmer-1.5-30b-1m",
+          "name": "Muse Glimmer 1.5 30B (1M standalone)",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "low",
+            "minimal": null,
+            "xhigh": "xhigh"
+          },
+          "input": [
+            "text",
+            "image"
           ],
           "contextWindow": 1048576,
           "maxTokens": 16384
@@ -103,7 +165,8 @@
           "name": "NemoChonk Swarm (default)",
           "reasoning": false,
           "input": [
-            "text"
+            "text",
+            "image"
           ],
           "contextWindow": 1048576,
           "maxTokens": 32768
@@ -113,7 +176,8 @@
           "name": "NemoChonk Swarm (Muse Glimmer workers)",
           "reasoning": false,
           "input": [
-            "text"
+            "text",
+            "image"
           ],
           "contextWindow": 1048576,
           "maxTokens": 32768
@@ -123,7 +187,8 @@
           "name": "NemoChonk Swarm (Qwen4 workers)",
           "reasoning": false,
           "input": [
-            "text"
+            "text",
+            "image"
           ],
           "contextWindow": 1048576,
           "maxTokens": 32768
@@ -145,7 +210,35 @@
       "models": [
         {
           "id": "local-agent/qwen4-35b-a3b",
-          "name": "Qwen4 35B A3B",
+          "name": "Qwen4 35B A3B (shared 256K)",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 262144,
+          "maxTokens": 16384
+        },
+        {
+          "id": "local-agent/qwen4-35b-a3b-256k",
+          "name": "Qwen4 35B A3B (256K alias)",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 262144,
+          "maxTokens": 16384
+        },
+        {
+          "id": "local-agent/qwen4-35b-a3b-1m",
+          "name": "Qwen4 35B A3B (1M standalone)",
           "reasoning": true,
           "thinkingLevelMap": {
             "off": "none"
@@ -204,7 +297,8 @@
           "name": "NemoChonk Nano 95B A7B",
           "reasoning": true,
           "input": [
-            "text"
+            "text",
+            "image"
           ],
           "contextWindow": 1048576,
           "maxTokens": 32768,
@@ -214,7 +308,7 @@
         },
         {
           "id": "local-chat/muse-glimmer-1.5-30b",
-          "name": "Muse Glimmer 1.5 30B",
+          "name": "Muse Glimmer 1.5 30B (shared 256K)",
           "reasoning": true,
           "thinkingLevelMap": {
             "off": "low",
@@ -222,7 +316,40 @@
             "xhigh": "xhigh"
           },
           "input": [
-            "text"
+            "text",
+            "image"
+          ],
+          "contextWindow": 262144,
+          "maxTokens": 16384
+        },
+        {
+          "id": "local-chat/muse-glimmer-1.5-30b-256k",
+          "name": "Muse Glimmer 1.5 30B (256K alias)",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "low",
+            "minimal": null,
+            "xhigh": "xhigh"
+          },
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 262144,
+          "maxTokens": 16384
+        },
+        {
+          "id": "local-chat/muse-glimmer-1.5-30b-1m",
+          "name": "Muse Glimmer 1.5 30B (1M standalone)",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "low",
+            "minimal": null,
+            "xhigh": "xhigh"
+          },
+          "input": [
+            "text",
+            "image"
           ],
           "contextWindow": 1048576,
           "maxTokens": 16384
@@ -232,7 +359,8 @@
           "name": "NemoChonk Swarm (default)",
           "reasoning": false,
           "input": [
-            "text"
+            "text",
+            "image"
           ],
           "contextWindow": 1048576,
           "maxTokens": 32768
@@ -242,7 +370,8 @@
           "name": "NemoChonk Swarm (Muse Glimmer workers)",
           "reasoning": false,
           "input": [
-            "text"
+            "text",
+            "image"
           ],
           "contextWindow": 1048576,
           "maxTokens": 32768
@@ -252,7 +381,8 @@
           "name": "NemoChonk Swarm (Qwen4 workers)",
           "reasoning": false,
           "input": [
-            "text"
+            "text",
+            "image"
           ],
           "contextWindow": 1048576,
           "maxTokens": 32768

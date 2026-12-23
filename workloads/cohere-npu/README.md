@@ -33,13 +33,13 @@ sudo install -D -m 0644 workloads/cohere-npu/90-ai-box-npu.conf \
 sudo systemctl daemon-reload
 ```
 
-Apply the drop-in on the next host reboot, or restart that user manager during a maintenance window. Restarting a user manager interrupts the account's other services. The drop-in allows a 4 GiB hard memlock limit for that account. The speech service requests that limit. The combined container has a 4 GiB memory cap with no additional swap. Allow for shared system memory when sizing concurrent LLM workloads. These limits need target qualification.
+Apply the drop-in on the next host reboot, or restart that user manager during a maintenance window. Restarting a user manager interrupts the account's other services. The drop-in allows a 4 GiB hard memlock limit for that account. The speech service requests that limit. The combined container has a 4 GiB memory cap. The user service also disables swap for the container monitor and sets a zero core size limit. Allow for shared system memory when sizing concurrent LLM workloads. These limits need target qualification.
 
 The supported path needs a working `amdxdna` driver, firmware and `/dev/accel/accel0`. The host sets render-group access to the AMD accelerator and labels it as a DRM device. `ai-box doctor` reports NPU access. Check the [upstream Linux requirements](https://fastflowlm.com/docs/install_lin/) if the device is missing. XRT userspace runs in the container. Avoid host DKMS installation and broad device access.
 
 ## Install as the serving account
 
-Wait for the first successful default-branch publication and ensure the serving user can read the GHCR package. For private packages, authenticate Podman to `ghcr.io` as that user. Run from the checkout root in the serving account's systemd session. Back up any existing Bifrost route. The speech installer reserves `local-stt` and loopback port 9070.
+Ensure the serving user can read the published GHCR package. For private packages, authenticate Podman to `ghcr.io` as that user. Run from the checkout root in the serving account's systemd session. Back up any existing Bifrost route. The speech installer reserves `local-stt` and loopback port 9070.
 
 ```sh
 python3 -I workloads/cohere-npu/install.py
@@ -51,7 +51,7 @@ The installer pulls `:latest` once, resolves its manifest digest and writes the 
 python3 -I workloads/cohere-npu/install.py --digest "$SPEECH_DIGEST"
 ```
 
-The same digest runs `flm pull cohere-transcribe2:nano` with a writable mount at `/var/models/stt/cohere-transcribe-2-nano` and no NPU or credentials. The serving Quadlet mounts the weights and backend key read-only, starts `ai-box-speech.service` and uses the existing image on subsequent starts. The installer restarts Bifrost once to apply the route. Linger and `WantedBy=default.target` support startup at boot. Check the deployed pin with `grep '^Image=' ~/.config/containers/systemd/ai-box-speech.container`. The installer verifies digest selection. Consumer signature enforcement and model provenance remain operator responsibilities.
+The same digest runs `flm pull cohere-transcribe2:nano` with a writable mount at `/var/models/stt/cohere-transcribe-2-nano` and no NPU or credentials. The serving Quadlet mounts the weights and backend key read-only, starts `ai-box-speech.service` and uses the existing image on subsequent starts. The Quadlet waits for the HTTP adapter to reject an unauthenticated discovery request with HTTP 401 before reporting startup complete. The adapter binds only after the FastFlowLM listener opens. A published Podman port alone can precede model startup. The installer restarts Bifrost once to apply the route. Linger and `WantedBy=default.target` support startup at boot. Check the deployed pin with `grep '^Image=' ~/.config/containers/systemd/ai-box-speech.container`. The installer verifies digest selection. Consumer signature enforcement and model provenance remain operator responsibilities.
 
 For an upgrade, stop `ai-box-speech.service`. Move the old Quadlet outside the generator directory. When migrating from the two-container setup, also stop and retire `ai-box-speech-api.service` and its `.container` file. Run `systemctl --user daemon-reload` and rerun the installer. It refuses to overwrite previous units. The old `~/.local/share/ai-box/speech/` runtime can be retained for rollback. Keep weights and credentials in place.
 

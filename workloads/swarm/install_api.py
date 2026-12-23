@@ -34,7 +34,7 @@ def install(activate):
     llama_swap.render(route, catalog, llama_swap.backend_key(cfg / 'api-key'))
     dest = Path.home() / '.local/share/ai-box/swarm'
     unit = Path.home() / '.config/systemd/user/ai-box-swarm.service'
-    files = {dest / name: (HERE / name).read_text() for name in ('swarm.py', 'coordinator.py', 'api.py')}
+    files = {dest / name: (HERE / name).read_text() for name in ('swarm.py', 'coordinator.py', 'vision.py', 'render_media.py', 'api.py')}
     files[unit] = (HERE / unit.name).read_text()
     files[path] = json.dumps(route, indent=2) + '\n'
     backup = cfg / 'backups' / datetime.now(timezone.utc).strftime('swarm-api-%Y%m%dT%H%M%S.%fZ')

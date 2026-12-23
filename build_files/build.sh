@@ -13,7 +13,7 @@ packages=(
     mesa-dri-drivers mesa-vulkan-drivers mesa-va-drivers libva-utils vulkan-tools
     alsa-utils alsa-ucm pipewire pipewire-alsa pipewire-pulseaudio wireplumber
     nvme-cli smartmontools lm_sensors bolt
-    python3 toolbox crun passt openssh-clients policycoreutils-python-utils util-linux
+    python3 toolbox bubblewrap crun passt openssh-clients policycoreutils-python-utils util-linux
     container-selinux firewalld nftables just
 )
 dnf5 install -y "${packages[@]}"

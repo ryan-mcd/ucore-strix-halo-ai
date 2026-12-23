@@ -2,6 +2,7 @@
 """Verify the Muse Glimmer target and DFlash-2 GGUFs and add the private chat route."""
 import argparse
 import concurrent.futures
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -28,6 +29,10 @@ def install(fetch, activate):
     import llama_swap
 
     llama_swap.initialize()
+    catalog = Path.home() / '.config/ai-box/llama-swap/config.json'
+    if catalog.exists() and server.MODEL in json.loads(llama_swap.private_read(catalog))[
+            'models'].get(server.WORKER, {}).get('aliases', []):
+        raise ValueError('Shared Muse uses workloads/libosmos/install.py. Disable sharing before installing llama.cpp.')
     storage = server.STORE.parent
     llama_swap.private_dir(storage)
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:

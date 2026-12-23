@@ -1,0 +1,79 @@
+{
+  "models": {
+    "qwen3.8-27b": {
+      "cmd": "./.local/bin/serve-gufo ${MODEL_ID} ${PORT}",
+      "cmdStop": "./.local/bin/serve-gufo --stop ${MODEL_ID}",
+      "network": "router",
+      "checkEndpoint": "/ready",
+      "ttl": 900
+    },
+    "qwen3.8-flash-next": {
+      "cmd": "./.local/bin/serve-gufo ${MODEL_ID} ${PORT}",
+      "cmdStop": "./.local/bin/serve-gufo --stop ${MODEL_ID}",
+      "network": "router",
+      "checkEndpoint": "/ready",
+      "ttl": 900
+    },
+    "inkling-2-mini": {
+      "cmd": "./.local/bin/serve-gufo ${MODEL_ID} ${PORT}",
+      "cmdStop": "./.local/bin/serve-gufo --stop ${MODEL_ID}",
+      "network": "router",
+      "checkEndpoint": "/ready",
+      "ttl": 900
+    },
+    "nemochonk-nano-95b-a7b-preview": {
+      "cmd": "./.local/bin/serve-gufo ${MODEL_ID} ${PORT}",
+      "cmdStop": "./.local/bin/serve-gufo --stop ${MODEL_ID}",
+      "network": "router",
+      "checkEndpoint": "/ready",
+      "ttl": 0
+    },
+    "qwen4-35b-a3b-worker": {
+      "cmd": "./.local/bin/serve-gufo --worker-sessions 4 ${MODEL_ID} ${PORT}",
+      "cmdStop": "./.local/bin/serve-gufo --stop ${MODEL_ID}",
+      "network": "router",
+      "checkEndpoint": "/ready",
+      "ttl": 0,
+      "concurrencyLimit": 4,
+      "aliases": [
+        "qwen4-35b-a3b",
+        "qwen4-35b-a3b-256k"
+      ],
+      "useModelName": "qwen4-35b-a3b-worker"
+    },
+    "muse-glimmer-1.5-30b-worker": {
+      "cmd": "./.local/bin/serve-muse --libosmos --worker-slots 4 ${PORT}",
+      "cmdStop": "./.local/bin/serve-muse --worker-slots 4 --stop",
+      "network": "router",
+      "checkEndpoint": "/health",
+      "ttl": 0,
+      "concurrencyLimit": 4,
+      "aliases": [
+        "muse-glimmer-1.5-30b",
+        "muse-glimmer-1.5-30b-256k"
+      ],
+      "useModelName": "muse-glimmer-1.5-30b-worker"
+    },
+    "qwen4-35b-a3b-1m": {
+      "cmd": "./.local/bin/serve-gufo ${MODEL_ID} ${PORT}",
+      "cmdStop": "./.local/bin/serve-gufo --stop ${MODEL_ID}",
+      "network": "router",
+      "checkEndpoint": "/ready",
+      "ttl": 900
+    },
+    "muse-glimmer-1.5-30b-1m": {
+      "cmd": "./.local/bin/serve-muse --libosmos ${PORT}",
+      "cmdStop": "./.local/bin/serve-muse --stop",
+      "network": "router",
+      "checkEndpoint": "/health",
+      "ttl": 900,
+      "useModelName": "muse-glimmer-1.5-30b-worker",
+      "concurrencyLimit": 1
+    }
+  },
+  "coResident": [
+    "nemochonk-nano-95b-a7b-preview",
+    "qwen4-35b-a3b-worker"
+  ],
+  "alternateWorker": "muse-glimmer-1.5-30b-worker"
+}

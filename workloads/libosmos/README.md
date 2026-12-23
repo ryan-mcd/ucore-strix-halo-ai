@@ -1,12 +1,14 @@
 # libosmos for the four Muse workers
 
-This opt-in serves `muse-glimmer-1.5-30b-worker` from one gfx1151 HIP engine. The [configuration](osmos.json) sets four lanes, 262,144 tokens per request including completion, a shared 1,048,576-token KV pool and Meta’s DFlash-2 drafter. Direct Muse and the three-worker profile continue to use llama.cpp. Clients keep using `local-swarm/nemochonk-muse-swarm` through Bifrost. Only the internal credential needs worker access.
+This opt-in serves `muse-glimmer-1.5-30b-worker` from one gfx1151 HIP engine. The [configuration](osmos.json) sets four lanes, 262,144 tokens per request including completion, a shared 1,048,576-token KV pool and Meta’s DFlash-2 drafter. Enable [shared direct requests](../swarm/README.md#direct-requests-to-shared-workers) to serve both 256K and standalone 1M Muse through this image. Without sharing, direct Muse and the three-worker profile use llama.cpp. Clients keep using `local-swarm/nemochonk-muse-swarm` through Bifrost. Only the internal credential needs worker access.
 
 The launcher also sets `--ctx 262144 --kv-tokens 1048576` so the four-worker limit is explicit even with an earlier 0.34.3 image. The [swarm budget and deadlines](../swarm/README.md#how-context-is-shared) depend on the active selector and installed slot count.
 
+The [Meta release](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/tree/916bf4e6737f6e99751310a7d4c569f21da516aa) provides the target, drafter and INT4 vision projector. Installation mounts a checked private copy of `osmos.json` read-only over the signed image default. The vision encoder uses a 1,024-token budget per image. URL fetching and persistent slots are disabled. Temporary files stay under the container's memory-backed `/tmp`. Reinstall with the new manifest and launcher before advertising image input.
+
 ## Install and select
 
-Start with the [four-worker swarm](../swarm/README.md#add-muse-glimmer-workers). Run from this checkout as the serving account. Schedule a quiet period. If Muse is loaded as a worker, send a Qwen4 worker request to swap it out and keep NemoChonk loaded. Workers have no idle expiry. For upgrades, update the host Bifrost helper, the swarm CLI and the API adapter as described in the swarm setup. Restarting the gateway interrupts requests. The two Meta downloads need about 17.6 GB plus temporary range files. Keep the existing Unsloth files for direct chat and rollback.
+Start with the [four-worker swarm](../swarm/README.md#add-muse-glimmer-workers). Run from this checkout as the serving account. Schedule a quiet period. If Muse is loaded as a worker, send a Qwen4 worker request to swap it out and keep NemoChonk loaded. Workers have no idle expiry. For upgrades, update the host Bifrost helper, the swarm CLI and the API adapter as described in the swarm setup. Restarting the gateway interrupts requests. The three Meta downloads need about 19.24 GB plus temporary range files. Keep the existing Unsloth files for direct chat and rollback.
 
 ```sh
 umask 077
@@ -16,9 +18,9 @@ python3 -I workloads/swarm/benchmark.py --engine muse --workers 4 --tokens 256
 python3 -I workloads/swarm/io_report.py
 ```
 
-[Installation](install.py) verifies both files against [the pinned manifest](assets.json), checks the four-worker catalog and runs the tokenizer check without a network or GPU. It pulls the GHCR manifest pinned in `IMAGE` if absent and checks its digest before using it. If the package is private, authenticate to GHCR as the serving account with read access before installing. A failed pull or check leaves the existing selection in place. It backs up a changed launcher under `~/.local/share/ai-box/libosmos/` and records the immutable local image ID there. On this release the Unsloth target passes the tokenizer check but GPU startup fails on missing RoPE metadata. Test a real request after every update.
+[Installation](install.py) verifies all three files against [the pinned manifest](assets.json), checks the four-worker catalog and runs the tokenizer check without a network or GPU. It pulls the GHCR manifest pinned in `IMAGE` if absent and checks its digest before using it. If the package is private, authenticate to GHCR as the serving account with read access before installing. A failed pull or check leaves the existing selection in place. It backs up a changed launcher under `~/.local/share/ai-box/libosmos/` and records the immutable local image ID there. On this release the Unsloth target passes the tokenizer check but GPU startup fails on missing RoPE metadata. Test a real request after every update.
 
-To revert, swap out the Muse worker first and run `python3 -I workloads/libosmos/install.py --restore`. This removes the selector. The next four-worker request starts llama.cpp. No gateway restart, route edit, Pi model entry or OS image update is required.
+To revert, first disable shared direct requests if configured. Swap out the Muse worker and run `python3 -I workloads/libosmos/install.py --restore`. This removes the selector. The next four-worker request starts llama.cpp. No gateway restart, route edit, Pi model entry or OS image update is required.
 
 ## Verify capacity
 

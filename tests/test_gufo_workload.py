@@ -66,10 +66,11 @@ class GufoWorkload(unittest.TestCase):
         self.assertTrue(profile['drafter'].endswith('Q8_0.gguf'))
         self.assertEqual(profile['context'], 1_048_576)
         self.assertEqual(profile['speculative'], 'mtp')
-        self.assertEqual(len(profile['files']), 3)
-        self.assertNotIn('projector', profile)
+        self.assertEqual(len(profile['files']), 4)
+        self.assertEqual(profile['projector'], 'mmproj-BF16.gguf')
         args = launcher.engine_command(name, 10001, profile, engine['runtime'], Path('/var/models/llm'))
         self.assertIn(f'/var/models/llm/{name}:/models:ro,Z', args)
+        self.assertEqual(args[args.index('--mmproj') + 1], '/models/' + profile['projector'])
         self.assertEqual(args[args.index('--mtp-model') + 1], '/models/' + profile['drafter'])
         self.assertNotIn('--dflash-model', args)
         self.assertNotIn('--cache-disk', args)
@@ -113,6 +114,21 @@ class GufoWorkload(unittest.TestCase):
         for name, count in [(launcher.WORKER, None), (launcher.WORKER, 5), (launcher.QWEN, 10)]:
             with self.assertRaises(ValueError):
                 launcher.select_profile(models, name, count)
+
+    def test_shared_qwen_install_retains_native_profile_and_assets(self):
+        base = ROOT / 'examples/shared-workers'
+        route = json.loads((base / 'bifrost-backend.json').read_text())
+        catalog = json.loads((base / 'llama-swap/config.json').read_text())
+        name = launcher.QWEN
+        profiles = profiles_module.load(SOURCE, [name])
+        native = launcher.select_profile(profiles['models'], name + '-1m', None)
+        self.assertEqual(native['context'], 1048576)
+        self.assertEqual(launcher.asset_model(name + '-1m'), name)
+        route, updated = installer.merge(route, catalog, profiles['models'])
+        self.assertNotIn(name, updated['models'])
+        self.assertIn(name + '-1m', updated['models'])
+        self.assertEqual(updated['models'][launcher.WORKER], catalog['models'][launcher.WORKER])
+        installer.llama_swap.render(route, updated, 'test')
 
     def test_large_worker_pool_has_room_for_diagnostics(self):
         profiles = profiles_module.load(SOURCE)

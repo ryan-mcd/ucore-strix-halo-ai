@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Fetch the separate, pinned Muse target and DFlash draft for libosmos."""
+"""Fetch the separate, pinned Muse target, DFlash draft and vision projector for libosmos."""
 import concurrent.futures
 import json
 import os

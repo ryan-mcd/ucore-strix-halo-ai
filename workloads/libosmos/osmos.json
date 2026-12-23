@@ -3,6 +3,11 @@
   "served_name": "muse-glimmer-1.5-30b-worker",
   "model": "/models/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
   "drafter": "/models/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+  "vision": {
+    "mmproj": "/models/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+    "fetch_urls": false,
+    "tokens": 1024
+  },
   "max_context": 262144,
   "kv_tokens": 1048576,
   "parallel": 4,

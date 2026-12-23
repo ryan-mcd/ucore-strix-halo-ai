@@ -8,7 +8,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / 'muse')]
 sys.path.append('/usr/share/ai-box')
 from swarm import DEFAULT_SLOTS, MUSE, MUSE_ID, NEMO, QWEN, SLOTS, WORKER_ID
 
@@ -79,7 +80,63 @@ def add_muse(catalog, route, slots):
                            concurrencyLimit=slots)
 
 
-def configure(activate, slots=None, muse_slots=None):
+def direct_routes(catalog, route, share):
+    """Move standalone IDs to -1m and alias the original names to the workers."""
+    models = catalog['models']
+    for provider, base, worker in [('local-agent', QWEN, WORKER_ID), ('local-chat', MUSE, MUSE_ID)]:
+        if worker not in models:
+            continue
+        short, long = base + '-256k', base + '-1m'
+        spec = models[worker]
+        names = route['providers'][provider]['models']
+        if base not in names or worker not in names:
+            raise ValueError(f'Missing {provider} routes for {base}')
+        active = spec.get('aliases') == [base, short]
+        if active:
+            if (base in models or long not in models or short not in names or long not in names
+                    or spec.get('useModelName') != worker):
+                raise ValueError(f'Incomplete shared routes for {base}')
+            if base == MUSE and (
+                    spec.get('cmd') != './.local/bin/serve-muse --libosmos --worker-slots 4 ${PORT}'
+                    or models[long].get('cmd') != './.local/bin/serve-muse --libosmos ${PORT}'
+                    or models[long].get('concurrencyLimit') != 1
+                    or models[long].get('useModelName') != worker):
+                raise ValueError('Unexpected shared Muse launcher')
+        elif ('aliases' in spec or 'useModelName' in spec or base not in models or
+              short in models or long in models or short in names or long in names):
+            raise ValueError(f'Conflicting direct routes for {base}')
+        if active == share:
+            continue
+        if share:
+            if base == MUSE:
+                if spec.get('concurrencyLimit') != 4:
+                    raise ValueError('Shared Muse requires four libosmos slots')
+                if (spec.get('cmd') != './.local/bin/serve-muse --worker-slots 4 ${PORT}'
+                        or models[base].get('cmd') != './.local/bin/serve-muse ${PORT}'
+                        or {'useModelName', 'concurrencyLimit'}.intersection(models[base])):
+                    raise ValueError('Expected the standard Muse launchers')
+            standalone = models.pop(base)
+            models[long] = standalone
+            names.extend([short, long])
+            spec.update(aliases=[base, short], useModelName=worker)
+            if base == MUSE:
+                spec['cmd'] = './.local/bin/serve-muse --libosmos --worker-slots 4 ${PORT}'
+                # The signed pack has one served_name and one 1M KV pool.
+                standalone.update(cmd='./.local/bin/serve-muse --libosmos ${PORT}',
+                                  useModelName=worker, concurrencyLimit=1)
+        else:
+            standalone = models.pop(long)
+            models[base] = standalone
+            names.remove(short)
+            names.remove(long)
+            del spec['aliases'], spec['useModelName']
+            if base == MUSE:
+                spec['cmd'] = './.local/bin/serve-muse --worker-slots 4 ${PORT}'
+                standalone['cmd'] = './.local/bin/serve-muse ${PORT}'
+                del standalone['useModelName'], standalone['concurrencyLimit']
+
+
+def configure(activate, slots=None, muse_slots=None, share_workers=None):
     import bifrost
     import llama_swap
 
@@ -96,11 +153,26 @@ def configure(activate, slots=None, muse_slots=None):
     if slots is None:
         # Migrate the old ten-slot worker, retaining smaller operator limits.
         slots = min(SLOTS, new[cat]['models'].get(WORKER_ID, {}).get('concurrencyLimit', DEFAULT_SLOTS))
+    shared = QWEN in new[cat]['models'].get(WORKER_ID, {}).get('aliases', [])
+    if shared:
+        direct_routes(new[cat], route, False)
     pair(new[cat], profiles, route, slots)
     if muse_slots is not None:
         if getattr(bifrost, 'MUSE_WORKER', None) != MUSE_ID:
             raise ValueError('Install the host helpers supporting Muse swarm routing first')
         add_muse(new[cat], route, muse_slots)
+    if share_workers is None:
+        share_workers = shared
+    if share_workers:
+        scripts = Path.home() / '.local/bin'
+        if llama_swap.private_read(scripts / 'serve-gufo') != (HERE.parent / 'gufo/serve-gufo').read_text():
+            raise ValueError('Update serve-gufo to support the standalone -1m profile')
+        if MUSE_ID in new[cat]['models']:
+            from serve_muse import selected_command
+            if llama_swap.private_read(scripts / 'serve-muse') != (HERE.parent / 'muse/serve_muse.py').read_text():
+                raise ValueError('Run workloads/libosmos/install.py before sharing Muse')
+            selected_command(10001, 4, libosmos=True)
+        direct_routes(new[cat], route, True)
     llama_swap.render(route, new[cat], llama_swap.backend_key(cfg / 'api-key'))
     backup = cfg / 'backups' / datetime.now(timezone.utc).strftime('swarm-%Y%m%dT%H%M%S.%fZ')
     backup.mkdir(parents=True, mode=0o700)
@@ -133,6 +205,8 @@ def configure(activate, slots=None, muse_slots=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--activate', action='store_true', help='Restart the router and Bifrost')
+    parser.add_argument('--share-workers', action=argparse.BooleanOptionalAction,
+                        help='Share 256K workers with direct clients, retaining separate -1m routes')
     parser.add_argument('--slots', type=int,
                         help=f'Qwen4 slots (1–{SLOTS}, keep existing or default to {DEFAULT_SLOTS})')
     parser.add_argument('--muse-slots', type=int, choices=(3, 4),
@@ -141,4 +215,4 @@ if __name__ == '__main__':
     if os.geteuid() == 0:
         parser.error('Run as the serving account')
     os.umask(0o077)
-    configure(args.activate, args.slots, args.muse_slots)
+    configure(args.activate, args.slots, args.muse_slots, args.share_workers)

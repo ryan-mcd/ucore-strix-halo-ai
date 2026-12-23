@@ -27,7 +27,8 @@ class SpeechInstallation(unittest.TestCase):
         self.assertEqual(list(SOURCE.glob('*.container')), [SOURCE / speech.ENGINE])
         self.assertIn(f'Image={self.image}:latest', unit)
         for setting in ('UserNS=keep-id', 'NoNewPrivileges=true', 'DropCapability=all',
-                        'ReadOnly=true', 'Pull=never', 'SecurityLabelType=strix_npu.process',
+                        'ReadOnly=true', 'Pull=never', 'MemorySwapMax=0', 'LimitCORE=0',
+                        'SecurityLabelType=strix_npu.process', 'ExecStartPost=', 'grep -qx 401',
                         'AddDevice=/dev/accel/accel0', '/speech-key:/etc/ai-box-speech-key:ro,Z',
                         '/var/models/stt/cohere-transcribe-2-nano:/models:ro,Z'):
             self.assertIn(setting, unit)

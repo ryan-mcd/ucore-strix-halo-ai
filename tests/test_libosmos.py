@@ -27,7 +27,10 @@ class Libosmos(unittest.TestCase):
         self.assertEqual(config['max_body_mb'], 8)
         assets = json.loads((HERE / 'assets.json').read_text())
         self.assertEqual([(a['path'], a['size']) for a in assets], server.OSMOS_FILES)
-        for asset, prop in zip(assets, ('model', 'drafter'), strict=True):
+        self.assertFalse(config['vision']['fetch_urls'])
+        self.assertEqual(config['vision']['tokens'], 1024)
+        config['mmproj'] = config['vision']['mmproj']
+        for asset, prop in zip(assets, ('model', 'drafter', 'mmproj'), strict=True):
             self.assertEqual(config[prop], '/models/' + asset['path'])
             self.assertRegex(asset['sha256'], '^[a-f0-9]{64}$')
             self.assertRegex(asset['revision'], '^[a-f0-9]{40}$')
@@ -41,10 +44,19 @@ class Libosmos(unittest.TestCase):
                      '--memory=116g', '--memory-swap=116g', '--network=container:ai-box-llama-swap',
                      '--http-proxy=false', '--pids-limit=512', f'{server.OSMOS_STORE}:/models:ro,Z'):
             self.assertIn(flag, args)
-        self.assertEqual(args.count('--volume'), 1)
+        self.assertEqual(args.count('--volume'), 2)
+        self.assertIn(f"{server.OSMOS_ID.with_name('osmos.json')}:/etc/osmos.json:ro,Z", args)
         self.assertFalse(any(a.startswith(('--publish', '--privileged', '--security-opt=seccomp=')) for a in args))
         self.assertEqual({a for a in args if a.startswith('--device=')},
                          {'--device=/dev/kfd', '--device=/dev/dri/renderD128'})
+
+    def test_native_profile_shares_image_but_has_its_own_container(self):
+        args = server.command(10005, None, IMAGE, native_osmos=True)
+        self.assertEqual(args[-7:], [IMAGE, '--ctx', '1048576', '--kv-tokens', '1048576', '--port', '10005'])
+        self.assertEqual(args[args.index('--name') + 1], server.CONTAINER)
+        self.assertIn(f'{server.OSMOS_STORE}:/models:ro,Z', args)
+        with self.assertRaises(ValueError):
+            server.command(10005, 4, IMAGE, native_osmos=True)
 
     def test_requires_exact_profile_and_immutable_image(self):
         for slots, image in [(None, IMAGE), (3, IMAGE), (4, ''), (4, 'repo:latest'), (4, 'a' * 63)]:
@@ -66,12 +78,16 @@ class Libosmos(unittest.TestCase):
                                 DRAFT_SIZE=0, OSMOS_ID=selector, OSMOS_STORE=store,
                                 OSMOS_FILES=[('file', 0)]):
                 self.assertIn(IMAGE, server.selected_command(10005, 4))
+                self.assertIn(IMAGE, server.selected_command(10005, None, libosmos=True))
                 for slots in (None, 3):
                     self.assertIn(server.IMAGE, server.selected_command(10005, slots))
                 selector.chmod(0o644)
                 with self.assertRaises(ValueError):
                     server.selected_command(10005, 4)
                 selector.unlink()
+                for slots in (None, 4):
+                    with self.assertRaises(FileNotFoundError):
+                        server.selected_command(10005, slots, libosmos=True)
                 self.assertIn(server.IMAGE, server.selected_command(10005, 4))
                 selector.symlink_to(store / 'missing')
                 with self.assertRaises(ValueError):

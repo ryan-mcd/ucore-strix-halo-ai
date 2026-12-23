@@ -26,7 +26,12 @@ Volume=%h/.config/ai-box/bifrost/speech-key:/etc/ai-box-speech-key:ro,Z
 PodmanArgs=--runtime=crun --memory=4g --memory-swap=4g --pids-limit=512 --http-proxy=false --no-healthcheck
 
 [Service]
+# Pasta publishes the port before FLM finishes loading. The adapter only binds
+# after FLM starts. Wait for its unauthenticated 401 without sending a key.
+ExecStartPost=/usr/bin/bash -ec 'for ((i=0; i<240; i++)); do if /usr/bin/curl -q -s --noproxy "*" --max-time 2 -o /dev/null -w "%%{http_code}" http://127.0.0.1:9070/v1/models | /usr/bin/grep -qx 401; then exit 0; fi; sleep 1; done; exit 1'
 LimitMEMLOCK=4G
+MemorySwapMax=0
+LimitCORE=0
 Restart=always
 RestartSec=15
 TimeoutStartSec=300

@@ -24,14 +24,17 @@ OSMOS_CONTEXT = 262_144
 OSMOS_ID = Path.home() / '.local/share/ai-box/libosmos/image-id'
 OSMOS_STORE = STORE.with_name(MODEL + '-osmos')
 OSMOS_FILES = [('Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf', 15_686_273_440),
-               ('dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf', 1_883_980_192)]
+               ('dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf', 1_883_980_192),
+               ('mmproj-Muse-Glimmer-1.5-30B-INT4.gguf', 1_664_293_760)]
 
 
-def command(port, worker_slots=None, osmos_image=None):
+def command(port, worker_slots=None, osmos_image=None, *, native_osmos=False, config=None):
     if not 10001 <= port <= 65535:
         raise ValueError('Invalid router engine port')
     if worker_slots is not None and worker_slots not in (3, 4):
         raise ValueError('Expected three or four Muse workers')
+    if native_osmos and (worker_slots is not None or not osmos_image):
+        raise ValueError('Native libosmos requires a dedicated image and no worker slots')
     slots = worker_slots or SLOTS
     context = WORKER_CONTEXT if worker_slots else CONTEXT
     alias = WORKER if worker_slots else MODEL
@@ -45,13 +48,16 @@ def command(port, worker_slots=None, osmos_image=None):
         '--pids-limit=512', '--log-driver=none', '--http-proxy=false', '--no-healthcheck',
         '--network=container:ai-box-llama-swap']
     if osmos_image is not None:
-        if worker_slots != 4 or not re.fullmatch('[0-9a-f]{64}', osmos_image):
+        if not (native_osmos or worker_slots == 4) or not re.fullmatch('[0-9a-f]{64}', osmos_image):
             raise ValueError('Expected four workers and an immutable libosmos image ID')
+        config = config or OSMOS_ID.with_name('osmos.json')
         return args + [
+            '--volume', f'{config}:/etc/osmos.json:ro,Z',
             '--device=/dev/kfd', '--security-opt=label=type:strix_rocm.process',
             '--ulimit=memlock=-1:-1', '--volume', f'{OSMOS_STORE}:/models:ro,Z',
             # Override older images whose baked-in default was 64K.
-            osmos_image, '--ctx', str(OSMOS_CONTEXT), '--kv-tokens', str(slots * OSMOS_CONTEXT),
+            osmos_image, '--ctx', str(CONTEXT if native_osmos else OSMOS_CONTEXT),
+            '--kv-tokens', str(CONTEXT),
             '--port', str(port)]
     # With split KV, llama-server divides the total context among the slots.
     return args + [
@@ -77,10 +83,12 @@ def stop(worker_slots=None):
                    check=True, timeout=15)
 
 
-def selected_command(port, worker_slots):
+def selected_command(port, worker_slots, *, libosmos=False):
     image = None
     store, files = STORE, [(FILE, SIZE), (DRAFT, DRAFT_SIZE)]
-    if worker_slots == 4 and (OSMOS_ID.is_symlink() or OSMOS_ID.exists()):
+    if libosmos and worker_slots not in (None, 4):
+        raise ValueError('Shared Muse requires four libosmos slots')
+    if libosmos or (worker_slots == 4 and (OSMOS_ID.is_symlink() or OSMOS_ID.exists())):
         info = OSMOS_ID.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
                 or info.st_mode & 0o077 or info.st_size > 65):
@@ -93,12 +101,13 @@ def selected_command(port, worker_slots):
         path = store / name
         if path.is_symlink() or not path.is_file() or path.stat().st_size != size:
             raise ValueError(f'Expected verified Muse Glimmer asset {name}')
-    return command(port, worker_slots, image)
+    return command(port, worker_slots, image, native_osmos=libosmos and worker_slots is None)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stop', action='store_true')
+    parser.add_argument('--libosmos', action='store_true', help='Require the installed libosmos image')
     parser.add_argument('--worker-slots', type=int, choices=(3, 4))
     parser.add_argument('port', nargs='?', type=int)
     args = parser.parse_args()
@@ -108,7 +117,7 @@ def main():
         stop(args.worker_slots)
         return
     os.umask(0o077)
-    os.execv(PODMAN, selected_command(args.port, args.worker_slots))
+    os.execv(PODMAN, selected_command(args.port, args.worker_slots, libosmos=args.libosmos))
 
 
 if __name__ == '__main__':
