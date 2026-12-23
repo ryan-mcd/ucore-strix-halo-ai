@@ -73,14 +73,14 @@
         {
           "id": "local-chat/nemochonk-nano-95b-a7b-preview",
           "name": "NemoChonk Nano 95B A7B",
-          "reasoning": false,
+          "reasoning": true,
           "input": [
             "text"
           ],
           "contextWindow": 1048576,
-          "maxTokens": 2048,
+          "maxTokens": 16384,
           "samplingParams": {
-            "reasoning_effort": "none"
+            "reasoning_effort": "high"
           }
         },
         {
@@ -106,7 +106,7 @@
             "text"
           ],
           "contextWindow": 1048576,
-          "maxTokens": 2048
+          "maxTokens": 16384
         },
         {
           "id": "local-swarm/nemochonk-muse-swarm",
@@ -116,7 +116,7 @@
             "text"
           ],
           "contextWindow": 1048576,
-          "maxTokens": 2048
+          "maxTokens": 16384
         }
       ]
     },
@@ -192,14 +192,14 @@
         {
           "id": "local-chat/nemochonk-nano-95b-a7b-preview",
           "name": "NemoChonk Nano 95B A7B",
-          "reasoning": false,
+          "reasoning": true,
           "input": [
             "text"
           ],
           "contextWindow": 1048576,
-          "maxTokens": 2048,
+          "maxTokens": 16384,
           "samplingParams": {
-            "reasoning_effort": "none"
+            "reasoning_effort": "high"
           }
         },
         {
@@ -225,7 +225,7 @@
             "text"
           ],
           "contextWindow": 1048576,
-          "maxTokens": 2048
+          "maxTokens": 16384
         },
         {
           "id": "local-swarm/nemochonk-muse-swarm",
@@ -235,7 +235,7 @@
             "text"
           ],
           "contextWindow": 1048576,
-          "maxTokens": 2048
+          "maxTokens": 16384
         }
       ]
     }

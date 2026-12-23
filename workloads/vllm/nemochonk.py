@@ -17,8 +17,11 @@ STORE = Path('/var/models/llm')
 
 
 def profile():
-    spec = gufo_profiles.validate(MODEL, gufo_profiles.read(HERE / (MODEL + '.json')))
-    files = spec['files']
+    path = HERE.parent / 'gufo/profiles' / (MODEL + '.json')
+    shared = gufo_profiles.validate(MODEL, gufo_profiles.read(path))
+    # The offline probe needs only the target shards, never the MTP sidecar.
+    files = [f for f in shared['files'] if f['path'] != shared.get('drafter')]
+    spec = dict(model=shared['model'], context=shared['context'], sessions=1, files=files)
     if (len(files) != 2 or spec['model'] != files[0]['path']
             or len({(f['repo'], f['revision']) for f in files}) != 1
             or any(not f['path'].endswith(f'-{i:05d}-of-00002.gguf')

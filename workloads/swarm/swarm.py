@@ -15,6 +15,9 @@ QWEN = 'qwen4-35b-a3b'
 WORKER_ID = QWEN + '-worker'
 SLOTS = 21
 DEFAULT_SLOTS = 10
+REASONING = 'high'
+COORDINATOR_OUTPUT = 16384
+WORKER_OUTPUT = 8192
 PLANNER = 'local-chat/' + NEMO
 WORKER = 'local-agent/' + WORKER_ID
 MUSE = 'muse-glimmer-1.5-30b'
@@ -114,7 +117,7 @@ def exchange(key, body, timeout):
 
 def complete(key, model, prompt, limit, *, emit=None, timeout=620):
     body = dict(model=model, messages=[dict(role='user', content=prompt)],
-                temperature=0, reasoning_effort='low' if model == MUSE_WORKER else 'none',
+                temperature=0, reasoning_effort=REASONING,
                 max_tokens=limit)
     if emit:
         body.update(stream=True, stream_options={'include_usage': True})
@@ -201,13 +204,13 @@ def dispatch(chunks, assignments, limit, ask, worker=WORKER):
     return reports, [meta for _, meta in replies], duration
 
 
-def run(task, workers, limit, ask, *, synthesize=None, output_limit=2048, worker=WORKER,
+def run(task, workers, limit, ask, *, synthesize=None, output_limit=COORDINATOR_OUTPUT, worker=WORKER,
         context=WORKER_CONTEXT):
     if not 1 <= workers <= SLOTS or not task.strip():
         raise ValueError('Provide a task and a supported worker count')
     start = time.monotonic()
     chunks = sections(task, limit, context)
-    # Keep the full source at the same prefix for both Strata calls so that
+    # Keep the full source at the same prefix for both coordinator calls so that
     # synthesis can reuse the planning prefill.
     prefix = ('Source for the task, divided into numbered sections. The instructions '
               'for this stage follow the source.\n' +
@@ -224,7 +227,7 @@ def run(task, workers, limit, ask, *, synthesize=None, output_limit=2048, worker
             f'the relevant section number (1 through {len(chunks)}) and a colon, '
             'for example "1: Check the figures in this section". Include any necessary '
             'instructions and context from other sections in the assignment.')
-    plan, planning = ask(PLANNER, instruction, 2048)
+    plan, planning = ask(PLANNER, instruction, COORDINATOR_OUTPUT)
     assignments = tasks(plan, workers)
 
     reports, usage, duration = dispatch(chunks, assignments, limit, ask, worker)
@@ -243,7 +246,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--engine', choices=('qwen4', 'muse'), default='qwen4')
     parser.add_argument('--workers', type=int, help='Defaults to four or the installed slot count')
-    parser.add_argument('--worker-tokens', type=int, default=512)
+    parser.add_argument('--worker-tokens', type=int, default=WORKER_OUTPUT)
     args = parser.parse_args()
     worker = MUSE_WORKER if args.engine == 'muse' else WORKER
     slots = worker_limit(worker)
@@ -251,8 +254,8 @@ def main():
         parser.error('Run configure.py --muse-slots 4 first')
     if args.workers is None:
         args.workers = min(4, slots)
-    if not 1 <= args.workers <= slots or not 32 <= args.worker_tokens <= 2048:
-        parser.error(f'Use 1–{slots} workers and 32–2048 tokens per worker')
+    if not 1 <= args.workers <= slots or not 32 <= args.worker_tokens <= WORKER_OUTPUT:
+        parser.error(f'Use 1–{slots} workers and 32–{WORKER_OUTPUT} tokens per worker')
     task = sys.stdin.read(MAX_BODY + 1)
     if not task.strip() or len(task.encode()) > MAX_BODY:
         parser.error('Supply nonempty task text within the 8 MiB gateway budget')

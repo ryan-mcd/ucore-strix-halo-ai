@@ -95,11 +95,10 @@ class OperatorExamples(unittest.TestCase):
                 self.assertIn(name, providers[provider]['keys'][0]['models'])
                 if provider != 'local-agent':
                     self.assertEqual(entry['input'], ['text'])
-                    if name == 'muse-glimmer-1.5-30b':
-                        self.assertEqual(entry['maxTokens'], 16384)
-                        self.assertTrue(entry['reasoning'])
-                    else:
-                        self.assertEqual(entry['maxTokens'], 2048)
+                    self.assertEqual(entry['maxTokens'], 16384)
+                    self.assertEqual(entry['reasoning'], provider == 'local-chat')
+                    if name == 'nemochonk-nano-95b-a7b-preview':
+                        self.assertEqual(entry['samplingParams']['reasoning_effort'], 'high')
                     self.assertEqual(entry['contextWindow'], 1048576)
                     continue
                 source = ROOT / 'workloads/gufo/profiles' / (name + '.json')

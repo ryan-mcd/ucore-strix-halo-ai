@@ -21,12 +21,15 @@ with patch.object(sys, 'path', [str(ROOT / 'workloads/swarm'),
     import swarm
 
 
+NEMO_PROFILE = json.loads((ROOT / 'workloads/gufo/profiles' / (swarm.NEMO + '.json')).read_text())
+
+
 class SwarmRoute(unittest.TestCase):
     def test_muse_option_preserves_qwen_and_limits_grants(self):
         route = json.loads((ROOT / 'examples/routes/swap-only.json').read_text())
         catalog = json.loads((ROOT / 'examples/ai-box/llama-swap/config.json').read_text())
         profile = json.loads((ROOT / 'workloads/gufo/profiles/qwen4-35b-a3b.json').read_text())
-        configure.pair(catalog, {'models': {swarm.QWEN: profile}}, route, slots=8)
+        configure.pair(catalog, {'models': {swarm.QWEN: profile, swarm.NEMO: NEMO_PROFILE}}, route, slots=8)
         for slots in (4, 4, 3):
             configure.add_muse(catalog, route, slots)
             self.assertEqual(swarm.muse_limit(catalog), slots)
@@ -82,7 +85,7 @@ class SwarmRoute(unittest.TestCase):
             with self.assertRaises(ValueError):
                 install_api.install(False)
             profile = json.loads((ROOT / 'workloads/gufo/profiles/qwen4-35b-a3b.json').read_text())
-            configure.pair(catalog, {'models': {swarm.QWEN: profile}}, route)
+            configure.pair(catalog, {'models': {swarm.QWEN: profile, swarm.NEMO: NEMO_PROFILE}}, route)
             bifrost.private_write(cfg / 'bifrost-backend.json', json.dumps(route))
             bifrost.private_write(path, json.dumps(catalog))
             install_api.install(False)
@@ -221,13 +224,18 @@ class SwarmHTTP(unittest.TestCase):
                 patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as worker:
             self.assertEqual(self.send(body)[0], 200)
         first, last = [c.args[1] for c in gateway.call_args_list]
+        self.assertEqual(first['reasoning_effort'], 'high')
+        self.assertEqual(last['reasoning_effort'], 'high')
+        self.assertEqual(api.MAX_OUTPUT, 16384)
+        self.assertTrue(all(c.args[3] == 8192 for c in worker.call_args_list))
         self.assertEqual(first['messages'], last['messages'][:3])
+        self.assertEqual(first['tools'], last['tools'])
         self.assertIn('FIRST', first['messages'][0]['content'])
         self.assertIn('LAST', first['messages'][2]['content'])
         self.assertEqual(first['messages'][0]['content'].count('x'), 1100000)
         workers = [c.args[2] for c in worker.call_args_list]
         self.assertCountEqual([('FIRST' in p, 'LAST' in p) for p in workers], [(True, False), (False, True)])
-        self.assertTrue(all(len(p.encode()) + 512 < swarm.WORKER_CONTEXT for p in workers))
+        self.assertTrue(all(len(p.encode()) + swarm.WORKER_OUTPUT < swarm.WORKER_CONTEXT for p in workers))
 
     def test_muse_delegation_is_opt_in_and_bounded(self):
         body = json.loads((ROOT / 'examples/requests/swarm-muse.json').read_text())
@@ -251,7 +259,7 @@ class SwarmHTTP(unittest.TestCase):
 
     def test_libosmos_large_unicode_sections_and_four_full_worker_budgets(self):
         self.server.profiles[api.MUSE_MODEL] = (4, swarm.MUSE_WORKER)
-        source = '🙂' * (252608 // 4)
+        source = '🙂' * (244928 // 4)
         text = source * 4
         body = dict(self.body, model=api.MUSE_MODEL, stream=False,
                     messages=[dict(role='user', content=text)])
@@ -309,6 +317,79 @@ class SwarmHTTP(unittest.TestCase):
                 final = json.loads(payload)
                 self.assertEqual(final['choices'][0]['message']['content'], 'answer!')
             self.assertEqual(final['usage']['total_tokens'], 9)
+
+    def test_reuse_preserves_prefix_and_returns_only_client_calls(self):
+        self.server.profiles[api.MUSE_MODEL] = (4, swarm.MUSE_WORKER)
+        plan = delegation([dict(section=1, task='review')])
+        for model in self.server.profiles:
+            for stream in (True, False):
+                body = dict(self.body, stream=stream, model=model, parallel_tool_calls=False,
+                            tools=[tool('write'), tool('read')])
+                replies = [reply(calls=[plan], stream=stream),
+                           reply(calls=[call('read', args='{"key":"BLUE"}')], stream=stream)]
+                with self.subTest(model=model, stream=stream), \
+                        patch.object(swarm, 'exchange', side_effect=replies) as gateway, \
+                        patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as worker:
+                    code, payload = self.send(body)
+                    self.assertEqual(code, 200)
+                    worker.assert_called_once()
+                    first, last = [c.args[1] for c in gateway.call_args_list]
+                    self.assertEqual(first['tools'][:-1], body['tools'])
+                    self.assertEqual(first['tools'][-1]['function']['name'], coordinator.DELEGATE)
+                    self.assertEqual(dict(last, messages=last['messages'][:-2]), first)
+                    self.assertIn(b'call_sw_', payload)
+                    self.assertIn(b'read', payload)
+                    self.assertNotIn(b'ai_box_delegate', payload)
+
+    def test_repeat_delegation_retries_only_synthesis_without_private_tool(self):
+        plan = delegation([dict(section=1, task='review')])
+        for stream in (True, False):
+            for tools in ([], [tool('read')]):
+                body = dict(self.body, stream=stream, tools=tools)
+                replies = [reply(calls=[plan], stream=stream) for _ in range(2)]
+                replies.append(reply(calls=[call('read')], stream=stream) if tools else
+                               reply('done', stream=stream))
+                with self.subTest(stream=stream, tools=tools), \
+                        patch.object(swarm, 'exchange', side_effect=replies) as gateway, \
+                        patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as worker:
+                    code, payload = self.send(body)
+                    self.assertEqual(code, 200)
+                    worker.assert_called_once()
+                    first, last, retry = [c.args[1] for c in gateway.call_args_list]
+                    self.assertEqual(last['tools'], first['tools'])
+                    self.assertEqual(retry.get('tools', []), tools)
+                    self.assertEqual(retry['messages'], last['messages'])
+                    self.assertIn(b'call_sw_' if tools else b'done', payload)
+                    self.assertNotIn(b'ai_box_delegate', payload)
+
+    def test_mixed_or_persistent_redelegation_fails_closed(self):
+        plan = delegation([dict(section=1, task='review')])
+        for invalid in ([reply(calls=[plan, call('write', 'two')])],
+                        [reply('partial', [plan])],
+                        [reply(calls=[plan]), reply(calls=[plan])]):
+            body = dict(self.body, stream=False, tools=[tool('write')])
+            with patch.object(swarm, 'exchange', side_effect=[reply(calls=[plan]), *invalid]) as gateway, \
+                    patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as worker:
+                code, payload = self.send(body)
+                self.assertEqual(code, 502)
+                self.assertNotIn(b'ai_box_delegate', payload)
+                self.assertNotIn(b'write', payload)
+                worker.assert_called_once()
+                self.assertEqual(gateway.call_count, 1 + len(invalid))
+
+    def test_repeat_after_streamed_text_cannot_replay_output(self):
+        plan = delegation([dict(section=1, task='review')])
+        replies = [reply(calls=[plan], stream=True), reply('partial', [plan], stream=True)]
+        with patch.object(swarm, 'exchange', side_effect=replies) as gateway, \
+                patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as worker:
+            code, payload = self.send(dict(self.body, stream=True))
+        self.assertEqual(code, 200)  # The SSE stream had already begun.
+        self.assertIn(b'"error"', payload)
+        self.assertEqual(payload.count(b'partial'), 1)
+        self.assertNotIn(b'ai_box_delegate', payload)
+        self.assertNotIn(b'[DONE]', payload)
+        worker.assert_called_once()
+        self.assertEqual(gateway.call_count, 2)
 
     def test_sse_requires_completion_and_filters_reasoning(self):
         lines = [b'data: {"choices":[{"delta":{"reasoning":"private"}}]}',
@@ -401,7 +482,7 @@ class SwarmHTTP(unittest.TestCase):
     def test_adaptive_limits_and_no_redelegation_after_client_write(self):
         self.assertEqual(coordinator.capacity(21, ['short']), 10)
         self.assertEqual(coordinator.capacity(3, ['short']), 3)
-        self.assertEqual(coordinator.capacity(10, ['x' * 56000]), 6)
+        self.assertEqual(coordinator.capacity(10, ['x' * 48320]), 6)
         plan = delegation([dict(section=1, task='review')])
         body = dict(self.body, tools=[tool('write')], stream=False)
         turns = [reply(calls=[plan]), reply(calls=[call('write')]), reply('done'), reply('ok')]

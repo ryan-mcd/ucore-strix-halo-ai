@@ -81,12 +81,15 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model', required=True, type=gufo_profiles.model_id)
-    parser.add_argument('--provider', choices=['local-agent', 'local-chat'], default='local-agent')
+    parser.add_argument('--provider', choices=['local-agent', 'local-chat'])
     parser.add_argument('--requests', type=int, required=True)
     parser.add_argument('--tokens', type=int, default=512)
-    parser.add_argument('--reasoning-effort', default='none',
+    parser.add_argument('--reasoning-effort',
                         choices=['none', 'low', 'medium', 'high', 'xhigh'])
     args = parser.parse_args()
+    nemo = args.model == gufo_profiles.NEMO
+    args.provider = args.provider or ('local-chat' if nemo else 'local-agent')
+    args.reasoning_effort = args.reasoning_effort or ('high' if nemo else 'none')
     if not 1 <= args.requests <= 10 or not 2 <= args.tokens <= 16384:
         parser.error('Use 1 to 10 requests and 2 to 16384 tokens')
     key = (Path.home() / '.config/ai-box/bifrost/client-key').read_text().strip()
@@ -97,7 +100,7 @@ def main():
                          reasoning_effort=args.reasoning_effort)
     if args.provider == 'local-chat':
         warmup['model'] = model
-        warmup.pop('reasoning_budget_tokens')
+        warmup.pop('reasoning_budget_tokens', None)
     verify.api(base, path, key, warmup)
     result = burst(lambda body: verify.request(base, path, key, body),
                    model, args.requests, args.tokens, args.reasoning_effort)

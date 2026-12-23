@@ -1,15 +1,16 @@
 # Gufo models through llama-swap
 
-This operator-managed workload runs Gufo behind the image's llama-swap Quadlet and Bifrost gateway. All four profiles use DFlash2 speculative decoding and vision. All request native context per session. Qwen4 and Inkling each use two 1,048,576-token slots. Qwen3.8 27B uses four 262,144-token slots and Flash Next uses two 262,144-token slots. See [native context verification](../../../ucore-strix-halo-ai-docs/knowledge/operations/gufo.md#native-context-verification) for the limits of the measurements.
+This operator-managed workload runs Gufo behind the image's llama-swap Quadlet and Bifrost gateway. The four Qwen and Inkling profiles use DFlash2 and vision. Text-only NemoChonk uses MTP. All request native context per session. Qwen4 and Inkling each use two 1,048,576-token slots. Qwen3.8 27B uses four 262,144-token slots and Flash Next uses two 262,144-token slots. See [native context verification](../../../ucore-strix-halo-ai-docs/knowledge/operations/gufo.md#native-context-verification) for the limits of the measurements.
 
 | Bifrost model | Unsloth quantization | Model profile |
 | --- | --- | --- |
+| `local-chat/nemochonk-nano-95b-a7b-preview` | UD-Q4_K_XL | [NemoChonk Nano](profiles/nemochonk-nano-95b-a7b-preview.json) |
 | `local-agent/qwen3.8-flash-next` | UD-Q4_K_XL | [Qwen3.8 Flash Next](profiles/qwen3.8-flash-next.json) |
 | `local-agent/qwen3.8-27b` | UD-Q8_K_XL | [Qwen3.8 27B](profiles/qwen3.8-27b.json) |
 | `local-agent/qwen4-35b-a3b` | UD-Q4_K_XL | [Qwen4 35B-A3B](profiles/qwen4-35b-a3b.json) |
 | `local-agent/inkling-2-mini` | UD-Q4_K_XL | [Inkling 2 Mini](profiles/inkling-2-mini.json) |
 
-The [engine definition](engine.json) pins Gufo 0.42.0 by OCI digest. Each profile pins model assets by Hugging Face revision, size and SHA-256. The [launcher](serve-gufo) joins the authenticated llama-swap container's network namespace. Gufo ignores API keys, so it listens only on private loopback at its assigned port. The router alone publishes its listener on host loopback. Bifrost remains the client endpoint on port 8081.
+The [engine definition](engine.json) pins Gufo 0.44.0 by OCI digest. Each profile pins model assets by Hugging Face revision, size and SHA-256. The [launcher](serve-gufo) joins the authenticated llama-swap container's network namespace. Gufo ignores API keys, so it listens only on private loopback at its assigned port. The router alone publishes its listener on host loopback. Bifrost remains the client endpoint on port 8081.
 
 ## Prepare the account
 
@@ -29,7 +30,7 @@ Use a host helper that supports the catalog field `"network": "router"`. Older r
 ```sh
 umask 077
 python3 -I download.py --model qwen3.8-27b
-podman pull ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:da68a18fa6e9253d8ca1f1543c1a64fbcb3163004b234aff6e08d902399368cc
+podman pull ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:c8700c98daa1d75c2b3a719f08ef2a56f827a84e43d633d6c8288b3e6d9ea7d1
 python3 -I install.py --model qwen3.8-27b --activate
 ```
 
@@ -37,11 +38,25 @@ Use the same selection for both commands. Repeat `--model` for a subset or omit 
 
 The downloader resumes private partials, uses bounded concurrent byte ranges for large shards, and checks the assembled bytes before renaming them into model inputs. The installer verifies the assets again, installs the launcher in `~/.local/bin/serve-gufo` and saves the profiles under `~/.local/share/ai-box/gufo/`. Models live under `/var/models/llm/MODEL_ID/`. To use an existing download staging directory, pass `--assets /path/to/staging` to the installer. Verified files move on the same filesystem.
 
-Existing explicit providers, speech routing and unrelated catalog entries are preserved. The installer grants selected profiles on `local-agent`, updates the matching llama-swap entries and keeps installed profiles outside the selection. Reinstall all models together to change the shared runtime digest. A legacy port-only installation also retains the `local/` prefix for these models. Private route and catalog backups are saved under `~/.config/ai-box/backups/`. Existing credentials are reused.
+Existing explicit providers, speech routing and unrelated catalog entries are preserved. The installer grants NemoChonk on `local-chat` and Qwen and Inkling on `local-agent`, updates the matching llama-swap entries and keeps installed profiles outside the selection. Reinstall all models together to change the shared runtime digest. A legacy port-only installation also retains the `local/` prefix for the agent models. Private route and catalog backups are saved under `~/.config/ai-box/backups/`. Existing credentials are reused.
+
+## NemoChonk coordinator
+
+The [Gufo model guide](https://github.com/gufo-org/gufo/blob/v0.44.0/docs/models/nemochonk-nano.md) pairs two `UD-Q4_K_XL` shards with a separate `Q8_0` MTP head. Keep all three files (56.91 GB). The Q8_0 file supplies speculative tokens. The old `UD-Q8_K_XL` target is unnecessary. This text-only profile configures ten slots with a 1,048,576-token context each. The swarm API admits one orchestration at a time.
+
+After pulling the pinned runtime above, run these commands as the serving account for a standalone installation.
+
+```sh
+python3 -I download.py --model nemochonk-nano-95b-a7b-preview
+python3 -I install.py --model nemochonk-nano-95b-a7b-preview --activate
+python3 -I verify.py --model nemochonk-nano-95b-a7b-preview --output "$HOME/.local/share/ai-box/gufo/nemo-check.json"
+```
+
+For an existing [swarm](../swarm/README.md), stop the adapter and router before changing launchers. Install without `--activate` and reapply the paired configuration and adapter. The installer recognizes the former Strata launcher and stop command, retains the public ID and keeps the paired coordinator resident. Verify both swarm routes before deleting the retired target. Keep the MTP head and unrelated Qwen weights. The swarms send `reasoning_effort: high` internally. For equivalent direct chat set that field on the request. See [host evidence](../../../ucore-strix-halo-ai-docs/knowledge/operations/gufo.md#nemochonk-coordinator).
 
 ## Qwen3.8 Flash Next
 
-The [Gufo 0.42.0 model guide](https://gufo.blog/docs/0.42.0/models/qwen3.8-flash-next) specifies Unsloth `UD-Q4_K_XL`. The downloader keeps all four shards together. Gufo receives the first shard, incoai’s `Q4_K_M` DFlash2 drafter and the BF16 projector. The six files total 112.60 GB. Allow 225.3 GB for downloads and temporary assembly. The optional MTP file is unnecessary.
+The [Gufo 0.44.0 model guide](https://github.com/gufo-org/gufo/blob/v0.44.0/docs/models/qwen3.8-flash-next.md) specifies Unsloth `UD-Q4_K_XL`. The downloader keeps all four shards together. Gufo receives the first shard, incoai’s `Q4_K_M` DFlash2 drafter and the BF16 projector. The six files total 112.60 GB. Allow 225.3 GB for downloads and temporary assembly. The optional MTP file is unnecessary.
 
 Run the following as the serving account after preparing the runtime above.
 
@@ -51,13 +66,13 @@ python3 -I install.py --model qwen3.8-flash-next --activate
 python3 -I verify.py --model qwen3.8-flash-next --output "$HOME/.local/share/ai-box/gufo/flash-next-check.json"
 ```
 
-The [Gufo CLI](https://gufo.blog/docs/0.42.0/cli) defaults to native context. This profile sets `--context 262144` explicitly and leaves YaRN off. It keeps the two sessions from Gufo’s example, which uses a shorter 32,768-token context.
+The [Gufo CLI](https://github.com/gufo-org/gufo/blob/v0.44.0/docs/cli/serve.md) defaults to native context. This profile sets `--context 262144` explicitly and leaves YaRN off. It keeps the two sessions from Gufo’s example, which uses a shorter 32,768-token context.
 
 On the 116 GiB GTT appliance, seven short generations overlapped. Eight sessions failed to load. Three 262,080-token requests finished without shared-state waits, while four required waiting. A fifth request timed out through Bifrost. See [Flash Next capacity and generation measurements](../../../ucore-strix-halo-ai-docs/knowledge/operations/gufo.md#flash-next-capacity-and-generation) for per-session speeds and long-prompt behavior.
 
 ## Add a profile
 
-Add `profiles/MODEL_ID.json` to the workload directory. The filename supplies the public ID. Reserve `qwen4-35b-a3b-worker` for the [swarm](../swarm/README.md). Use an ASCII letter or digit first, then letters, digits, underscores, dots or hyphens, up to 128 characters. Copy a nearby profile and replace its settings and asset pins. Follow the [Gufo model guide](https://gufo.blog/docs/0.42.0/models/qwen3.8-27b) for supported quantizations and draft combinations.
+Add `profiles/MODEL_ID.json` to the workload directory. The filename supplies the public ID. Reserve `qwen4-35b-a3b-worker` for the [swarm](../swarm/README.md). Use an ASCII letter or digit first, then letters, digits, underscores, dots or hyphens, up to 128 characters. Copy a nearby profile and replace its settings and asset pins. Follow the [Gufo model guide](https://github.com/gufo-org/gufo/blob/v0.44.0/docs/models/qwen3.8-27b.md) for supported quantizations and draft combinations.
 
 - `model` names a pinned GGUF path relative to this model's directory. Use the first shard for split weights. List **every** shard, drafter and projector under `files` with `path`, `repo`, full commit `revision`, byte `size` and `sha256`. Use plain relative paths without traversal or symlinks.
 - Set `context` in tokens per session and `sessions` to the number Gufo should allocate. Optional `ttl` defaults to 900 seconds, `memory_gib` to 116 and `cache_ram_bytes` to 4294967296. Check GPU memory separately.
@@ -70,7 +85,7 @@ The installer builds a private `~/.local/share/ai-box/gufo/profiles.json` snapsh
 
 Activation stops and moves an existing `ai-box-llama.container` into the private backup directory. This retires the earlier managed inference service so it cannot restart at boot and compete for the GPU. Its model files and credentials remain available for rollback.
 
-llama-swap's companion starts the foreground launcher when a model is requested. Direct Gufo requests occupy the GPU exclusively. Only the optional swarm worker can share it with NemoChonk. Session count and context come from the active profile. Changing models stops the engine before the next model starts. An idle model unloads after its configured TTL. The gateway remains available during loading and swaps.
+llama-swap's companion starts the foreground launcher when a model is requested. Standalone models occupy the GPU exclusively. In a swarm, NemoChonk can share it with one worker engine. Session count and context come from the active profile. Changing models stops the engine before the next model starts. An idle model unloads after its configured TTL. The gateway remains available during loading and swaps.
 
 The engine receives only KFD, the render node and its read-only model directory. It runs with dropped capabilities, no new privileges, a read-only root filesystem and the `strix_rocm.process` SELinux type. Gufo shares only the network with the router. Any process joining that namespace can reach Gufo without authentication. Limit membership to trusted workloads. The launcher mounts no credentials. Treat forwarded HTTP headers, including the inference bearer token, as visible to the engine. Bounded private Podman logs remain available for startup diagnostics.
 

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import re
 
+NEMO = 'nemochonk-nano-95b-a7b-preview'
 DRAFT_FLAGS = {'dflash2': '--dflash-model', 'dspark': '--dspark-model', 'mtp': '--mtp-model'}
 
 

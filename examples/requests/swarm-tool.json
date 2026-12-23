@@ -20,5 +20,5 @@
   ],
   "tool_choice": {"type": "function", "function": {"name": "lookup"}},
   "parallel_tool_calls": false,
-  "max_tokens": 256
+  "max_tokens": 16384
 }

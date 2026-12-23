@@ -17,7 +17,7 @@ import io_report
 import swarm
 
 PORT = 11208
-NEMO = 'ai-box-strata-' + io_report.NEMO
+NEMO = 'ai-box-gufo-' + io_report.NEMO
 
 
 def request(pid, path, body=None):

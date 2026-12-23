@@ -18,7 +18,7 @@ import swarm
 MODEL = 'nemochonk-swarm'
 MUSE_MODEL = 'nemochonk-muse-swarm'
 PORT = 9071
-MAX_OUTPUT = 2048
+MAX_OUTPUT = swarm.COORDINATOR_OUTPUT
 
 
 def parse(body, profiles):

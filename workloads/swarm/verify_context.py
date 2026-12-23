@@ -15,7 +15,7 @@ def check(key, repeats, stream):
             '\nThe last label is COMET19. List all three labels in order, '
             'including their digits, with no other words.')
     parts = []
-    answer, metrics = swarm.complete(key, 'local-swarm/nemochonk-swarm', task, 80,
+    answer, metrics = swarm.complete(key, 'local-swarm/nemochonk-swarm', task, swarm.COORDINATOR_OUTPUT,
                                      emit=parts.append if stream else None)
     labels = ['ORBIT42', 'TOPAZ57', 'COMET19']
     positions = [answer.find(label) for label in labels]

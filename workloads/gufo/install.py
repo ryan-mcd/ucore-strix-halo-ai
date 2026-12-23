@@ -18,6 +18,8 @@ sys.path.insert(0, str(SOURCE))
 import gufo_profiles
 from download import verified
 
+NEMO = gufo_profiles.NEMO
+CHAT = ['chat_completion', 'chat_completion_stream']
 OPERATIONS = ['chat_completion', 'chat_completion_stream', 'responses', 'responses_stream']
 LAUNCH = './.local/bin/serve-gufo ${MODEL_ID} ${PORT}'
 
@@ -26,23 +28,37 @@ def merge(route, catalog, models):
     route = json.loads(json.dumps(route))
     catalog = json.loads(json.dumps(catalog))
     route.setdefault('port', 8080)
-    # Preserve the legacy local/ prefix when moving a port-only installation.
-    providers = route.setdefault('providers', {
-        'local': {'models': list(models), 'requests': OPERATIONS.copy()}
-    })
-    provider = providers.setdefault('local-agent', {'models': [], 'requests': OPERATIONS.copy()})
-    provider['models'] = list(dict.fromkeys([*provider['models'], *models]))
-    provider['requests'] = list(dict.fromkeys([*provider['requests'], *OPERATIONS]))
+    agents = [name for name in models if name != NEMO]
+    # Keep legacy agent routes. NemoChonk uses Chat Completions only.
+    if 'providers' not in route and agents:
+        route['providers'] = {'local': {'models': agents.copy(), 'requests': OPERATIONS.copy()}}
+    providers = route.setdefault('providers', {})
+    if agents:
+        provider = providers.setdefault('local-agent', {'models': [], 'requests': OPERATIONS.copy()})
+        provider['models'] = list(dict.fromkeys([*provider['models'], *agents]))
+        provider['requests'] = list(dict.fromkeys([*provider['requests'], *OPERATIONS]))
+    if NEMO in models:
+        chat = providers.setdefault('local-chat', {'models': [], 'requests': CHAT.copy()})
+        if set(chat['requests']) != set(CHAT):
+            raise ValueError('Existing local-chat policy differs from the chat operations')
+        if NEMO not in chat['models']:
+            chat['models'].append(NEMO)
     catalog.setdefault('models', {})
     for name, profile in models.items():
         existing = catalog['models'].get(name)
-        if existing and existing.get('cmd') != LAUNCH:
+        # Migrate only the known predecessor for this public ID.
+        migrating = (name == NEMO and existing is not None
+                     and existing.get('cmd') == './.local/bin/serve-strata ${PORT}'
+                     and existing.get('cmdStop') == './.local/bin/serve-strata --stop')
+        if existing and existing.get('cmd') != LAUNCH and not migrating:
             raise ValueError(f'Model ID already belongs to another launcher: {name}')
         catalog['models'][name] = {
             'cmd': LAUNCH,
             'cmdStop': './.local/bin/serve-gufo --stop ${MODEL_ID}',
             'checkEndpoint': '/ready', 'network': 'router', 'ttl': profile.get('ttl', 900)
         }
+        if name == NEMO and name in catalog.get('coResident', []):
+            catalog['models'][name]['ttl'] = 0
     return route, catalog
 
 

@@ -57,6 +57,46 @@ class GenerationBenchmark(unittest.TestCase):
 
 
 class GufoWorkload(unittest.TestCase):
+    def test_nemochonk_default_uses_native_context_and_mtp_head(self):
+        engine = profiles_module.load(SOURCE)
+        name = installer.NEMO
+        profile = engine['models'][name]
+        self.assertEqual(profile['sessions'], 10)
+        self.assertTrue(profile['model'].startswith('UD-Q4_K_XL/'))
+        self.assertTrue(profile['drafter'].endswith('Q8_0.gguf'))
+        self.assertEqual(profile['context'], 1_048_576)
+        self.assertEqual(profile['speculative'], 'mtp')
+        self.assertEqual(len(profile['files']), 3)
+        self.assertNotIn('projector', profile)
+        args = launcher.engine_command(name, 10001, profile, engine['runtime'], Path('/var/models/llm'))
+        self.assertIn(f'/var/models/llm/{name}:/models:ro,Z', args)
+        self.assertEqual(args[args.index('--mtp-model') + 1], '/models/' + profile['drafter'])
+        self.assertNotIn('--dflash-model', args)
+        self.assertNotIn('--cache-disk', args)
+
+    def test_nemo_chat_only_and_upgrade_preserves_swarm(self):
+        name = installer.NEMO
+        profiles = profiles_module.load(SOURCE, [name])['models']
+        route, catalog = installer.merge({}, {}, profiles)
+        self.assertEqual(set(route['providers']), {'local-chat'})
+        self.assertEqual(route['providers']['local-chat']['requests'], installer.CHAT)
+        self.assertEqual(catalog['models'][name]['checkEndpoint'], '/ready')
+        self.assertEqual(installer.merge(route, catalog, profiles), (route, catalog))
+        prior = dict(cmd='./.local/bin/serve-strata ${PORT}',
+                     cmdStop='./.local/bin/serve-strata --stop', ttl=0)
+        pair = [name, launcher.WORKER]
+        catalog.update(coResident=pair)
+        catalog['models'][name] = prior
+        new, updated = installer.merge(route, catalog, profiles)
+        self.assertEqual(new, route)
+        self.assertEqual(updated['coResident'], pair)
+        self.assertEqual(updated['models'][name]['ttl'], 0)
+        self.assertEqual(updated['models'][name]['cmd'], installer.LAUNCH)
+        self.assertEqual(installer.merge(new, updated, profiles), (new, updated))
+        prior['cmdStop'] = '/other'
+        with self.assertRaisesRegex(ValueError, 'another launcher'):
+            installer.merge(route, catalog, profiles)
+
     def test_native_profiles_and_independent_worker_share_weights(self):
         profiles = profiles_module.load(SOURCE)
         models = profiles['models']
@@ -96,6 +136,7 @@ class GufoWorkload(unittest.TestCase):
             'local-chat': {'models': ['old'], 'requests': ['chat_completion']}}}
         catalog = {'models': {'old': {'cmd': '/launcher ${PORT}'}}}
         models = profiles_module.load(SOURCE)['models']
+        models.pop(installer.NEMO)
         new, updated = installer.merge(route, catalog, models)
         self.assertTrue(new['speech'])
         self.assertEqual(new['port'], 8090)

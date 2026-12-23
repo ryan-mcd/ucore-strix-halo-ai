@@ -12,10 +12,10 @@ class NemoChonkProbe(unittest.TestCase):
     def test_release_and_native_context(self):
         spec = nemochonk.profile()
         self.assertEqual((spec['context'], spec['sessions']), (1048576, 1))
-        self.assertEqual(sum(f['size'] for f in spec['files']), 58024759744)
+        self.assertEqual(sum(f['size'] for f in spec['files']), 53382844864)
         for f in spec['files']:
             self.assertEqual(f['repo'], 'unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF')
-            self.assertTrue(f['path'].startswith('UD-Q8_K_XL/'))
+            self.assertTrue(f['path'].startswith('UD-Q4_K_XL/'))
         self.assertRegex(nemochonk.IMAGE, r'^docker\.io/kyuz0/vllm-therock-gfx1151@sha256:[0-9a-f]{64}$')
 
     def test_incomplete_or_mixed_release_is_rejected(self):

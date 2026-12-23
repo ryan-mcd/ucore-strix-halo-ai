@@ -3,7 +3,7 @@
   "messages": [
     {"role": "user", "content": "Compare nightly backups to a local disk with offsite backups. Give four concise recommendations."}
   ],
-  "max_tokens": 512,
+  "max_tokens": 16384,
   "stream": true,
   "stream_options": {"include_usage": true}
 }

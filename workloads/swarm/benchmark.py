@@ -29,7 +29,7 @@ def burst(key, workers, tokens, active, worker=swarm.WORKER):
             f'Batch {index:04d}. Write a numbered catalog of 250 different kitchen items. '
             'Give a one-sentence description for every item. Start immediately.'))],
             stream=True, stream_options={'include_usage': True}, max_tokens=tokens,
-            temperature=0, reasoning_effort='low' if models[index] == swarm.MUSE_WORKER else 'none')
+            temperature=0, reasoning_effort=swarm.REASONING)
         barrier.wait()
         start = time.monotonic()
         with verify.request(GATEWAY, PATH, key, payload) as stream:
@@ -60,5 +60,5 @@ if __name__ == '__main__':
         parser.error(f'Use 1–{slots} workers and 2–2048 output tokens')
     key = swarm.client_key()
     for model in (swarm.PLANNER, worker):
-        swarm.complete(key, model, 'Reply only with OK.', 256)
+        swarm.complete(key, model, 'Reply only with OK.', swarm.COORDINATOR_OUTPUT)
     print(json.dumps(burst(key, args.workers, args.tokens, args.active_coordinator, worker), indent=2))

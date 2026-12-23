@@ -57,7 +57,7 @@ def report():
     muse = 'ai-box-llama-' + MUSE_ID
     running = subprocess.check_output(['podman', 'ps', '--format={{.Names}}'], text=True).split()
     worker = {'muse': engine(muse)} if muse in running else {'gufo': engine('ai-box-gufo-' + WORKER_ID)}
-    return dict(swap_devices=swaps, zram=zram, **worker, strata=engine('ai-box-strata-' + NEMO))
+    return dict(swap_devices=swaps, zram=zram, **worker, coordinator=engine('ai-box-gufo-' + NEMO))
 
 
 if __name__ == '__main__':

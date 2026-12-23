@@ -1,8 +1,8 @@
 # NemoChonk Nano on Strix Halo
 
-**Staging and offline compatibility testing only.** The pinned vLLM image fails before generation. Use [Strata](../strata/README.md) to serve the same shards and the additional MTP head through llama-swap.
+**Offline compatibility testing only.** Use [Gufo](../gufo/README.md#nemochonk-coordinator) for serving.
 
-The [profile](nemochonk-nano-95b-a7b-preview.json) pins both [Unsloth UD-Q8_K_XL shards](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/tree/25d0e9572ce7fec24a70273d1b1e745f5f052290/UD-Q8_K_XL). The release name is misleading. The 1,048 tensors are 56 MXFP4 expert tensors, 394 BF16 tensors and 598 F32 tensors. None are Q8. The separate Q8_0 MTP file is a drafter. This text test skips the drafter and vision projector.
+The probe reads the [shared Gufo profile](../gufo/profiles/nemochonk-nano-95b-a7b-preview.json) and stages the two Unsloth `UD-Q4_K_XL` target shards. It skips the MTP head. Use the Gufo downloader for a complete serving installation.
 
 ## Reproduce the check
 
@@ -16,10 +16,10 @@ systemd-run --user --pipe --wait --collect -p LimitMEMLOCK=infinity \
     /usr/bin/python3 -I "$PWD/workloads/vllm/nemochonk.py" probe
 ```
 
-The 58,024,759,744 bytes live under `/var/models/llm/nemochonk-nano-95b-a7b-preview/UD-Q8_K_XL/`. The probe rechecks size and SHA-256 for both files, presents the model directory read-only to rootless Podman and selects the first shard. It requests one sequence at the native 1,048,576-token context with a 116 GiB memory cap. Networking is disabled. No service or credentials are installed.
+The 53,382,844,864 bytes live under `/var/models/llm/nemochonk-nano-95b-a7b-preview/UD-Q4_K_XL/`. The probe rechecks size and SHA-256 for both files, presents the model directory read-only to rootless Podman and selects the first shard. It requests one sequence at the native 1,048,576-token context with a 116 GiB memory cap. Networking is disabled. No service or credentials are installed.
 
 ## Observed on 2026-12-19
 
-vLLM 0.35.0+strix recognized `gfx1151`. The image lacks the [GGUF plugin](https://docs.vllm.ai/en/latest/features/quantization/gguf/). It rejected the local GGUF path. A separate offline build of plugin 0.0.5 for ROCm reached its parser, which required an identifiable model configuration. Transformers 5.25.1 with gguf 0.19.0 explicitly rejected the `nemochonk` architecture. The vLLM registry lacked Mistral 5 and NemoChonk. The [upstream vLLM recipe](https://recipes.vllm.ai/mistralai/NemoChonk-Nano-95B-A7B-Preview) describes native Mistral MXFP4 on CUDA.
+The earlier probe used UD-Q8_K_XL. The Q4 probe has not been run. vLLM 0.35.0+strix recognized `gfx1151`. The image lacks the [GGUF plugin](https://docs.vllm.ai/en/latest/features/quantization/gguf/). It rejected the local GGUF path. A separate offline build of plugin 0.0.5 for ROCm reached its parser, which required an identifiable model configuration. Transformers 5.25.1 with gguf 0.19.0 explicitly rejected the `nemochonk` architecture. The vLLM registry lacked Mistral 5 and NemoChonk. The [upstream vLLM recipe](https://recipes.vllm.ai/mistralai/NemoChonk-Nano-95B-A7B-Preview) describes native Mistral MXFP4 on CUDA.
 
 The probe exits nonzero on failure. See the [hardware evaluation](../../../ucore-strix-halo-ai-docs/knowledge/runtimes/vllm.md) for the separate llama.cpp control. No vLLM throughput or session limit was measured.

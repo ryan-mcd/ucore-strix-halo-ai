@@ -1,4 +1,4 @@
 {
-  "runtime": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:da68a18fa6e9253d8ca1f1543c1a64fbcb3163004b234aff6e08d902399368cc",
-  "version": "0.42.0"
+  "runtime": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:c8700c98daa1d75c2b3a719f08ef2a56f827a84e43d633d6c8288b3e6d9ea7d1",
+  "version": "0.44.0"
 }

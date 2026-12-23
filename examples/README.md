@@ -2,7 +2,7 @@
 
 For the packaged Qwen4, Qwen3.8 27B, Qwen3.8 Flash Next and Inkling profiles, follow the [Gufo workload](../workloads/gufo/README.md). Its installer supplies the foreground launcher and verified model assets, then merges the serving account's routes and catalog.
 
-For [Muse Glimmer 1.5](../workloads/muse/README.md), install the text-only llama.cpp Vulkan workload. For NemoChonk Nano, use the [Strata installer](../workloads/strata/README.md). It adds one chat model and leaves existing Gufo entries intact. The examples retain exclusive switching. To allow NemoChonk and either 64K worker engine to run together, follow the [swarm setup](../workloads/swarm/README.md).
+For [Muse Glimmer 1.5](../workloads/muse/README.md), install the text-only llama.cpp Vulkan workload. For NemoChonk Nano, use the [Gufo installer](../workloads/gufo/README.md#nemochonk-coordinator). It adds one chat model and leaves existing Gufo entries intact. The examples retain exclusive switching. To allow NemoChonk and either worker engine to run together, follow the [swarm setup](../workloads/swarm/README.md).
 
 To expose the pair as a single model, [install the swarm API](../workloads/swarm/README.md#serve-the-swarm-through-bifrost). It adds the top-level `"swarm": true` setting to your existing paired route. Leave the synthetic model out of the llama-swap catalog.
 
@@ -24,7 +24,7 @@ The [ai-box directory](ai-box/) mirrors `~/.config/ai-box/` for the unprivileged
 | `local-agent/qwen3.8-flash-next` | Same | llama-swap on 8080 |
 | `local-agent/inkling-2-mini` | Same | llama-swap on 8080 |
 | `local-chat/qwen4-35b-a3b`, `local-chat/qwen3.8-27b`, `local-chat/qwen3.8-flash-next`, `local-chat/inkling-2-mini` | Chat Completions, including streaming | Same catalog and processes on 8080 |
-| `local-chat/nemochonk-nano-95b-a7b-preview` | Text Chat Completions, including streaming | Strata through llama-swap on 8080 |
+| `local-chat/nemochonk-nano-95b-a7b-preview` | Text Chat Completions, including streaming | Gufo Q4 with MTP through llama-swap on 8080 |
 | `local-chat/muse-glimmer-1.5-30b` | Text Chat Completions, including streaming | llama.cpp through llama-swap on 8080 |
 | `local-stt/cohere-transcribe-2-nano` | Transcription | Authenticated speech API on 9070, independent of llama-swap |
 
@@ -35,7 +35,7 @@ The Qwen and Inkling IDs match the packaged [Gufo profiles](../workloads/gufo/pr
 ## Configure switching
 
 1. Prepare the [serving account and model storage](../README.md#switch-models-on-demand). Run `ai-box-llama-swap init` as that account. This creates the private directory and backend key without activating a catalog.
-2. Edit a private copy of the catalog. The packaged `./.local/bin/serve-gufo` serves the installed profiles. Remove any uninstalled IDs from both the route and catalog. Gufo receives the catalog ID and assigned port. The Strata and Muse launchers receive only the port. All read verified weights under `AI_BOX_MODELS_DIR` (`/var/models`). `ttl` is an example idle timeout in seconds. Substitute your engine command and readiness path. Each model needs the same ID on both sides or an explicit `useModelName` for the engine.
+2. Edit a private copy of the catalog. The packaged `./.local/bin/serve-gufo` serves the installed profiles. Remove any uninstalled IDs from both the route and catalog. Gufo receives the catalog ID and assigned port. The Muse launcher receives only the port. All read verified weights under `AI_BOX_MODELS_DIR` (`/var/models`). `ttl` is an example idle timeout in seconds. Substitute your engine command and readiness path. Each model needs the same ID on both sides or an explicit `useModelName` for the engine.
 3. For `"network": "router"`, join `--network=container:ai-box-llama-swap` and bind the assigned port inside that namespace on 127.0.0.1. Publish no engine ports. Only trusted engines belong here. For a legacy launcher listening on host loopback, omit the field or select `"host"` and require backend authentication. The launcher must handle shutdown and release the GPU. Keep credentials out of commands.
 4. Back up existing private files first. From the repository root on a **fresh** account, the following installs the language route. Replace `$catalog` with the path to your edited copy.
 
@@ -133,9 +133,9 @@ pi --provider ai-box-tail --model local-swarm/nemochonk-swarm
 pi --provider ai-box-tail --model local-swarm/nemochonk-muse-swarm
 ```
 
-The [Pi model configuration](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/models.md) targets OpenAI Chat Completions. Both providers offer all four Gufo models with image input and a 16,384-token client output limit. The two Qwen3.8 profiles have 262,144 tokens each. Qwen4 and Inkling each have 1,048,576 tokens. Text-only Muse Glimmer also uses 1,048,576 tokens and a 16,384-token output budget. Pi maps thinking off to Muse’s lowest effort, `low`. Direct LAN HTTP carries the bearer token and prompts in cleartext. Prefer Tailscale for private transport.
+The [Pi model configuration](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/models.md) targets OpenAI Chat Completions. Both providers offer the four vision-capable Gufo models with image input and a 16,384-token client output limit. The two Qwen3.8 profiles have 262,144 tokens each. Qwen4 and Inkling each have 1,048,576 tokens. Text-only Muse Glimmer also uses 1,048,576 tokens and a 16,384-token output budget. Pi maps thinking off to Muse’s lowest effort, `low`. Direct LAN HTTP carries the bearer token and prompts in cleartext. Prefer Tailscale for private transport.
 
-Both providers also list direct NemoChonk and two optional swarms with a 2,048-token output budget. All three use NemoChonk’s 1,048,576-token window. Choose `nemochonk-swarm` for Qwen4 workers or `nemochonk-muse-swarm` for [Muse workers](../workloads/swarm/README.md#add-muse-glimmer-workers). The [swarm](../workloads/swarm/README.md#how-context-is-shared) needs room for internal prompts and reports. The gateway caps bodies at 8 MiB. With [libosmos](../workloads/libosmos/README.md), each Muse worker gets 262,144 tokens. The coordinator window and Pi entries stay the same. See [provider deadlines](../workloads/swarm/README.md#serve-the-swarm-through-bifrost) before sending long requests. Remove entries for models absent from your gateway's `/v1/models`.
+Both providers also list direct NemoChonk and two optional swarms with a 16,384-token output budget. The swarm adapter requests high reasoning internally and streams the final response or client tool calls. All three use NemoChonk’s 1,048,576-token window. Choose `nemochonk-swarm` for Qwen4 workers or `nemochonk-muse-swarm` for [Muse workers](../workloads/swarm/README.md#add-muse-glimmer-workers). The [swarm](../workloads/swarm/README.md#how-context-is-shared) needs room for internal prompts and reports. The gateway caps bodies at 8 MiB. With [libosmos](../workloads/libosmos/README.md), each Muse worker gets 262,144 tokens. The coordinator window and Pi entries stay the same. See [provider deadlines](../workloads/swarm/README.md#serve-the-swarm-through-bifrost) before sending long requests. Remove entries for models absent from your gateway's `/v1/models`.
 
 ## Add a remote inference machine
 

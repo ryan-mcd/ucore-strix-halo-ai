@@ -16,6 +16,18 @@ with patch.object(sys, 'path', [str(ROOT / 'workloads/swarm'), *sys.path]):
 
 
 class Swarm(unittest.TestCase):
+    def test_high_reasoning_on_all_internal_routes(self):
+        response = dict(choices=[dict(message=dict(content='ok'), finish_reason='stop')],
+                        usage=dict(prompt_tokens=2, completion_tokens=3))
+        for model in (swarm.PLANNER, swarm.WORKER, swarm.MUSE_WORKER):
+            limit = swarm.COORDINATOR_OUTPUT if model == swarm.PLANNER else swarm.WORKER_OUTPUT
+            with self.subTest(model=model), patch.object(
+                    swarm, 'exchange', return_value=io.StringIO(json.dumps(response))) as exchange:
+                swarm.complete('dummy', model, 'test', limit)
+                body = exchange.call_args.args[1]
+                self.assertEqual(body['reasoning_effort'], 'high')
+                self.assertEqual(body['max_tokens'], 16384 if model == swarm.PLANNER else 8192)
+
     def test_cli_reads_past_former_character_limit(self):
         task = 'hello ' * 4000 + 'final question'
         with patch.object(sys, 'stdin', io.StringIO(task)), patch.object(sys, 'argv', ['swarm']), \
@@ -26,7 +38,7 @@ class Swarm(unittest.TestCase):
 
     def test_sections_preserve_unicode_and_worker_budget(self):
         task = '🙂🍏漢字' * 11000 + '\n' + 'y' * 70000
-        for tokens in (32, 512, 2048):
+        for tokens in (32, 512, 2048, swarm.WORKER_OUTPUT):
             chunks = swarm.sections(task, tokens)
             self.assertEqual(''.join(chunks), task)
             self.assertGreater(len(chunks), 1)
@@ -45,7 +57,7 @@ class Swarm(unittest.TestCase):
             self.assertEqual(swarm.worker_context(worker, 3), 65536)
             self.assertEqual(swarm.worker_context(swarm.WORKER, 4), 65536)
             args = ['swarm', '--engine', 'muse', '--workers', '1']
-            source = 'x' * 252608
+            source = 'x' * 244928
             meta = dict(truncated=False, output_tokens=1)
             with patch.object(sys, 'argv', args), patch.object(sys, 'stdin', io.StringIO(source)), \
                     patch.object(swarm, 'worker_limit', return_value=4), \
@@ -111,8 +123,15 @@ class Swarm(unittest.TestCase):
     def test_profile_changes_are_scoped_and_repeatable(self):
         catalog = json.loads((ROOT / 'examples/ai-box/llama-swap/config.json').read_text())
         worker = json.loads((ROOT / 'workloads/gufo/profiles/qwen4-35b-a3b.json').read_text())
-        profiles = {'models': {swarm.QWEN: worker, 'other': {'sessions': 1}}}
+        nemo = json.loads((ROOT / 'workloads/gufo/profiles' / (swarm.NEMO + '.json')).read_text())
+        profiles = {'models': {swarm.NEMO: nemo, swarm.QWEN: worker, 'other': {'sessions': 1}}}
         route = json.loads((ROOT / 'examples/ai-box/bifrost-backend.json').read_text())
+        for invalid in (dict(context=65536), dict(speculative='off'), dict(drafter=''),
+                        dict(model='UD-Q8_K_XL/old.gguf')):
+            wrong = copy.deepcopy(profiles)
+            wrong['models'][swarm.NEMO].update(invalid)
+            with self.assertRaisesRegex(ValueError, 'Gufo NemoChonk Q4 MTP'):
+                configure.pair(catalog, wrong, route)
         catalog['coResident'] = [swarm.NEMO, swarm.QWEN]
         catalog['models'][swarm.QWEN]['concurrencyLimit'] = 10
         configure.pair(catalog, profiles, route)

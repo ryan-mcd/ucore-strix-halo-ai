@@ -61,6 +61,9 @@ def chat(model, prompt, **extra):
     body = dict(model='local-agent/' + model,
                 messages=[{'role': 'user', 'content': prompt}], max_tokens=512,
                 temperature=0, reasoning_effort='none', reasoning_budget_tokens=64)
+    if model == gufo_profiles.NEMO:
+        body.update(model='local-chat/' + model, reasoning_effort='high', max_tokens=16384)
+        body.pop('reasoning_budget_tokens')
     body.update(extra)
     return body
 
@@ -97,12 +100,30 @@ def check_model(model, base, client, port, profile):
     containers = subprocess.check_output(
         ['podman', 'ps', '--filter=label=ai-box.workload=gufo', '--format={{.Names}}'],
         text=True).split()
-    assert set(containers) == {f'ai-box-gufo-{model}'}, containers
+    expected = {f'ai-box-gufo-{model}'}
+    if model == gufo_profiles.NEMO:
+        containers = [name for name in containers if name != 'ai-box-gufo-qwen4-35b-a3b-worker']
+    assert set(containers) == expected, containers
     assert props['total_slots'] == sessions, props
     assert props['default_generation_settings']['n_ctx'] == context, props
     slots = diagnostic('/slots')
     assert len(slots) == sessions and all(s['n_ctx'] == context for s in slots), slots
     before = metrics(router_pid, port)
+    if model == gufo_profiles.NEMO:
+        assert speculative == 'mtp'
+        reasoning = answer['usage']['completion_tokens_details']['reasoning_tokens']
+        assert reasoning > 0, 'NemoChonk did not produce reasoning tokens'
+        answer = api(base, '/v1/chat/completions', client,
+                     chat(model, 'Return the integers from 1 through 40, separated only by commas.'))
+        assert [int(x) for x in re.findall(r'\d+', text(answer))] == list(range(1, 41))
+        assert answer['choices'][0]['finish_reason'] == 'stop'
+        after = metrics(router_pid, port)
+        accepted = 'llamacpp:spec_decode_num_accepted_tokens_total'
+        assert after[accepted] > before[accepted], 'MTP accepted no tokens'
+        return dict(model=model, context=context, sessions=sessions, speculative=speculative,
+                    accepted_tokens=after[accepted] - before[accepted], arithmetic=True,
+                    shared_network=True, engine_host_port_closed=True,
+                    reasoning_effort='high', reasoning_tokens=reasoning, seconds=round(time.monotonic() - start, 2))
     barrier = threading.Barrier(sessions)
 
     def generate(index):
@@ -279,9 +300,10 @@ def main():
         raise AssertionError('Inference key granted router administration')
     report['gateway_authentication'] = True
     report['router_admin_denied'] = True
-    report['verification_reasoning_budget_tokens'] = 64
+    if gufo_profiles.NEMO not in models:
+        report['verification_reasoning_budget_tokens'] = 64
     ids = {entry['id'] for entry in api(base, '/v1/models', client)['data']}
-    assert all('local-agent/' + model in ids for model in set(models)), ids
+    assert all(chat(model, '')['model'] in ids for model in set(models)), ids
     for model in models:
         result = check_model(model, base, client, ports[model], profiles[model])
         assert gateway_pid() == gateway, 'Bifrost restarted during model switching'

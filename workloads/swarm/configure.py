@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Pair Strata with Gufo and optionally Muse Glimmer on the 116 GiB GTT host."""
+"""Pair Gufo NemoChonk with Qwen4 and optionally Muse Glimmer on the 116 GiB GTT host."""
 import argparse
 from datetime import datetime, timezone
 import json
@@ -23,9 +23,13 @@ def pair(catalog, profiles, route, slots=DEFAULT_SLOTS):
     if 'coResident' in catalog and not legacy and catalog['coResident'] != PAIR:
         raise ValueError('Another pair is configured')
     models = catalog['models']
-    if (models.get(NEMO, {}).get('cmd') != './.local/bin/serve-strata ${PORT}' or
-            models.get(QWEN, {}).get('cmd') != './.local/bin/serve-gufo ${MODEL_ID} ${PORT}'):
-        raise ValueError('Install the Strata and Gufo launchers first')
+    if any(models.get(name, {}).get('cmd') != './.local/bin/serve-gufo ${MODEL_ID} ${PORT}'
+           for name in (NEMO, QWEN)):
+        raise ValueError('Install the Gufo NemoChonk and Qwen4 profiles first')
+    nemo = profiles['models'].get(NEMO, {})
+    if (nemo.get('context') != 1048576 or nemo.get('speculative') != 'mtp'
+            or not nemo.get('drafter') or not nemo.get('model', '').startswith('UD-Q4_K_XL/')):
+        raise ValueError('Install the native 1M Gufo NemoChonk Q4 MTP profile first')
     profile = profiles['models'][QWEN]
     if (profile['context'] != 1048576 or profile.get('speculative') != 'dflash2'
             or profile.get('cache_ram_bytes', 4 * 1024**3) != 4 * 1024**3):

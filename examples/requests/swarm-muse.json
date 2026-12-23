@@ -3,7 +3,7 @@
   "messages": [
     {"role": "user", "content": "Delegate four independent reviews of this backup plan in parallel, one each for cost, availability, recovery time and data loss. Summarize all four reports. The plan uses one local disk and nightly copies."}
   ],
-  "max_tokens": 512,
+  "max_tokens": 16384,
   "stream": true,
   "stream_options": {"include_usage": true}
 }
