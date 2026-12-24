@@ -1,5 +1,7 @@
 # Serving account configuration
 
+For a resident Home Assistant conversation agent, [install Bolt](../workloads/bolt/README.md). The installer adds `"assistant": true` to the existing Bifrost route. Use `local-assistant/nemotron-bolt-e4b` and the dedicated `bifrost/assistant-client-key`. Keep Bolt outside the llama-swap catalog.
+
 For the packaged Qwen4, Qwen3.8 27B, Qwen3.8 Flash Next and Inkling profiles, follow the [Gufo workload](../workloads/gufo/README.md). Its installer supplies the foreground launcher and verified model assets, then merges the serving account's routes and catalog.
 
 For [Muse Glimmer 1.5](../workloads/muse/README.md), use the [libosmos profile](../workloads/libosmos/README.md) for vision and shared workers. The initial llama.cpp Vulkan setup serves text only. For NemoChonk Nano, use the [Gufo installer](../workloads/gufo/README.md#nemochonk-coordinator). It adds one chat model and leaves existing Gufo entries intact. The base examples retain exclusive switching. The [shared worker catalog](shared-workers/) shows a configured pair with public aliases. To allow NemoChonk and either worker engine to run together, follow the [swarm setup](../workloads/swarm/README.md).

@@ -17,6 +17,8 @@ PORT = 8081
 SPEECH_PORT = 9070
 SPEECH_MODEL = 'cohere-transcribe-2-nano'
 SWARM_PORT = 9071
+ASSISTANT_PORT = 9072
+ASSISTANT_MODEL = 'nemotron-bolt-e4b'
 SWARM_MODEL = 'nemochonk-swarm'
 QWEN_SWARM = 'nemochonk-qwen4-swarm'
 SWARM_WORKER = 'qwen4-35b-a3b-worker'
@@ -63,14 +65,16 @@ def backend_route():
         # An existing serving account can keep its previously configured route.
         return {'port': json.loads((root / 'config.json').read_text())['port']}
     route = json.loads(config, object_pairs_hook=unique_fields)
-    if (not isinstance(route, dict) or route.keys() - {'port', 'providers', 'speech', 'remotes', 'swarm'} or
+    if (not isinstance(route, dict) or route.keys() - {'port', 'providers', 'speech', 'remotes', 'swarm', 'assistant'} or
+            type(route.get('assistant', False)) is not bool or
             type(route.get('swarm', False)) is not bool or
             type(route.get('speech', False)) is not bool or
-            ('port' not in route and ('providers' in route or not (route.get('speech') or route.get('remotes')))) or
+            ('port' not in route and ('providers' in route or not any(
+                route.get(k) for k in ('speech', 'assistant', 'remotes')))) or
             ('remotes' in route and (not isinstance(route['remotes'], dict) or not route['remotes'])) or
             ('port' in route and type(route['port']) is not int) or
             ('providers' in route and not isinstance(route['providers'], dict))):
-        raise ValueError('Expected a local port, remote providers or speech')
+        raise ValueError('Expected a local port, remote providers, speech or assistant')
     return route
 
 
@@ -149,12 +153,14 @@ def provider_config(port, providers, credential='env.AI_BOX_BACKEND_KEY', *, rem
     return routes, grants
 
 
-def configuration(port=None, providers=None, speech=False, remotes=None, swarm=False):
+def configuration(port=None, providers=None, speech=False, remotes=None, swarm=False, assistant=False):
+    if type(assistant) is not bool:
+        raise ValueError('assistant must be a boolean')
     if type(swarm) is not bool:
         raise ValueError('swarm must be a boolean')
     if type(speech) is not bool:
         raise ValueError('speech must be a boolean')
-    if (speech or remotes) and port is None and providers is None:
+    if (speech or remotes or assistant) and port is None and providers is None:
         routes, grants = {}, []
     elif type(port) is not int or not 1024 <= port <= 65535 or port == PORT:
         raise ValueError('Bifrost requires a valid loopback backend port other than 8081')
@@ -174,11 +180,7 @@ def configuration(port=None, providers=None, speech=False, remotes=None, swarm=F
         remote_routes, remote_grants = provider_config(None, remotes, remote=True)
         routes.update(remote_routes)
         grants.extend(remote_grants)
-    clients = [{
-        'id': 'ai-box-client', 'name': 'private-clients',
-        'value': 'env.AI_BOX_BIFROST_KEY', 'is_active': True,
-        'disable_content_logging': True, 'provider_configs': grants,
-    }]
+    clients = []
     if swarm:
         if port == SWARM_PORT or 'local-swarm' in routes:
             raise ValueError('Swarm reserves provider local-swarm and loopback port 9071')
@@ -237,6 +239,27 @@ def configuration(port=None, providers=None, speech=False, remotes=None, swarm=F
             'value': 'env.AI_BOX_SPEECH_CLIENT_KEY', 'is_active': True,
             'disable_content_logging': True, 'provider_configs': access,
         })
+    # An empty provider list can mean unrestricted access. On a Bolt-only
+    # appliance omit the general key entirely.
+    if grants:
+        clients.insert(0, {
+            'id': 'ai-box-client', 'name': 'private-clients',
+            'value': 'env.AI_BOX_BIFROST_KEY', 'is_active': True,
+            'disable_content_logging': True, 'provider_configs': grants,
+        })
+    if assistant:
+        if port == ASSISTANT_PORT or 'local-assistant' in routes:
+            raise ValueError('Assistant reserves provider local-assistant and loopback port 9072')
+        api, access = provider_config(ASSISTANT_PORT, {
+            'local-assistant': {'models': [ASSISTANT_MODEL],
+                                'requests': ['chat_completion', 'chat_completion_stream']}},
+            credential='env.AI_BOX_ASSISTANT_KEY')
+        routes.update(api)
+        clients.append({
+            'id': 'ai-box-assistant-client', 'name': 'assistant-clients',
+            'value': 'env.AI_BOX_ASSISTANT_CLIENT_KEY', 'is_active': True,
+            'disable_content_logging': True, 'provider_configs': access,
+        })
     return {
         '$schema': 'https://www.getbifrost.ai/schema',
         'source_of_truth': 'config.json',
@@ -280,8 +303,8 @@ def private_write(path, value):
         Path(name).unlink(missing_ok=True)
 
 
-def install(port=None, providers=None, speech=False, remotes=None, swarm=False):
-    config = configuration(port, providers, speech, remotes, swarm)
+def install(port=None, providers=None, speech=False, remotes=None, swarm=False, assistant=False):
+    config = configuration(port, providers, speech, remotes, swarm, assistant)
     root = directory()
     if root.is_symlink() or root.parent.is_symlink():
         raise ValueError('Bifrost private directories must not be symlinks')
@@ -295,6 +318,9 @@ def install(port=None, providers=None, speech=False, remotes=None, swarm=False):
     if swarm:
         credentials.append(('swarm-key', '', 48))
         credentials.append(('swarm-client-key', 'sk-bf-', 48))
+    if assistant:
+        credentials.append(('assistant-key', '', 48))
+        credentials.append(('assistant-client-key', 'sk-bf-', 48))
     for filename, prefix, length in credentials:
         path = root / filename
         if path.is_symlink():
@@ -337,6 +363,9 @@ def serve():
     if route.get('swarm'):
         files['AI_BOX_SWARM_KEY'] = 'swarm-key'
         files['AI_BOX_SWARM_CLIENT_KEY'] = 'swarm-client-key'
+    if route.get('assistant'):
+        files['AI_BOX_ASSISTANT_KEY'] = 'assistant-key'
+        files['AI_BOX_ASSISTANT_CLIENT_KEY'] = 'assistant-client-key'
     for name, relative in files.items():
         path = root / relative
         if path.is_symlink() or not path.is_file():

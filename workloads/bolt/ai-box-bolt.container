@@ -1,0 +1,45 @@
+[Unit]
+Description=Resident Nemotron 3.5 Bolt E4B conversation agent
+StartLimitIntervalSec=600
+StartLimitBurst=4
+
+[Container]
+Image=ghcr.io/ggml-org/llama.cpp@sha256:6b7b18816677eaf87d5ae6e9aec08f47d564557b0b463cadb7bf22ad3d2e889f
+Pull=never
+ContainerName=ai-box-bolt
+UserNS=keep-id
+GroupAdd=keep-groups
+AddDevice=/dev/dri/renderD128
+Environment=HOME=/tmp
+Environment=GGML_VK_VISIBLE_DEVICES=0
+DropCapability=all
+NoNewPrivileges=true
+ReadOnly=true
+ReadOnlyTmpfs=true
+LogDriver=none
+Network=pasta:--no-map-gw,--map-guest-addr,none,--host-lo-to-ns-lo,--splice-only
+PublishPort=127.0.0.1:9072:9072
+Volume=/var/models/llm/nemotron-bolt-e4b:/models:ro,Z
+Volume=%h/.config/ai-box/bifrost/assistant-key:/etc/ai-box-assistant-key:ro,Z
+PodmanArgs=--runtime=crun --memory=12g --memory-swap=12g --pids-limit=512 --http-proxy=false --no-healthcheck
+# With separate KV caches llama-server divides the total token budget by the slot count.
+Exec=--model /models/Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf --alias nemotron-bolt-e4b \
+    --host 0.0.0.0 --port 9072 --api-key-file /etc/ai-box-assistant-key \
+    --load-mode mmap --no-host --override-tensor per_layer_token_embd.weight=CPU --fit off --gpu-layers all --flash-attn on \
+    --ctx-size 32768 --parallel 2 --no-kv-unified --no-context-shift \
+    --cache-prompt --cache-ram 256 --jinja --reasoning off \
+    --chat-template-kwargs '{"enable_thinking":false,"conversational_mode":true}' \
+    --temp 0 --top-p 0.95 --no-agent --no-webui --no-slots --offline --no-mmproj
+
+[Service]
+ExecStartPost=/usr/bin/bash -ec 'for ((i=0; i<180; i++)); do if /usr/bin/curl -qfs --noproxy "*" --max-time 2 http://127.0.0.1:9072/health >/dev/null; then exit 0; fi; sleep 1; done; exit 1'
+MemorySwapMax=0
+LimitCORE=0
+TimeoutStartSec=240
+TimeoutStopSec=45
+Restart=always
+RestartSec=15
+UMask=0077
+
+[Install]
+WantedBy=default.target
