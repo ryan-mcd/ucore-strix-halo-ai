@@ -15,7 +15,7 @@ spec.loader.exec_module(bifrost)
 
 
 class BifrostConfiguration(unittest.TestCase):
-    def test_usage_requires_private_runtime_storage_and_never_opts_into_content(self):
+    def test_usage_requires_private_persistent_storage_and_never_opts_into_content(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)):
             root = bifrost.directory()
             for path in (None, Path(tmp) / 'activity.db'):
@@ -27,12 +27,37 @@ class BifrostConfiguration(unittest.TestCase):
                 self.assertEqual(config['logs_store']['enabled'], path is not None)
                 if path:
                     self.assertEqual(config['logs_store']['config'], {'path': str(path)})
-                self.assertEqual(client['log_retention_days'], 1)
+                self.assertEqual(client['log_retention_days'], 30)
                 self.assertTrue(client['disable_content_logging'])
                 for key in ('allow_per_request_content_storage_override', 'retain_content_in_object_storage',
                             'allow_per_request_raw_override', 'dump_errors_in_console_logs'):
                     self.assertFalse(client[key])
                 self.assertTrue(all(v['disable_content_logging'] for v in config['governance']['virtual_keys']))
+
+    def test_persistent_history_survives_install_and_rejects_unsafe_paths(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)):
+            path = Path(tmp) / '.local/share/ai-box/bifrost/activity.db'
+            bifrost.install(8080)
+            config = json.loads((bifrost.directory() / 'config.json').read_text())
+            self.assertEqual(config['logs_store']['config']['path'], str(path))
+            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+            path.touch(mode=0o600)
+            path.write_bytes(b'preserve')
+            bifrost.install(8080)
+            self.assertEqual(path.read_bytes(), b'preserve')
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                bifrost.install(8080)
+            path.unlink()
+            for suffix in ('', '-wal', '-shm', '-journal'):
+                link = path.with_name(path.name + suffix)
+                link.symlink_to(Path(tmp) / 'missing')
+                with self.assertRaises(ValueError):
+                    bifrost.install(8080)
+                link.unlink()
+            path.parent.chmod(0o755)
+            with self.assertRaises(ValueError):
+                bifrost.install(8080)
 
     def test_speech_can_be_the_only_provider_without_any_swap_configuration(self):
         config = bifrost.configuration(speech=True)

@@ -54,6 +54,8 @@ As the serving account, configure `~/.config/ai-box/bifrost-backend.json` with t
 
 Bifrost serves IPv4 port `8081` behind the image's nftables guard and firewalld policy. Clients use its separate private client key. The gateway reuses existing credentials and can read the port from a legacy `~/.config/ai-box/config.json`. On a fresh host with no route file, the gateway skips startup.
 
+[Monitor inference from a workstation](examples/README.md#monitor-from-a-workstation). Bifrost and the optional swarm adapter keep 30 days of private SQLite activity metadata under the serving account's `~/.local/share/ai-box/`. Usage history survives service restarts. Content logging and disk-based inference caching stay disabled.
+
 Run `ujust` on the host to list image-provided operator recipes. `ujust tailscale enable` starts Tailscale and enables it at boot. Run `sudo tailscale up` to enroll the host in your tailnet. See the [Tailscale setup guide](../ucore-strix-halo-ai-docs/knowledge/operations/deploy.md#enable-tailscale).
 
 ## Switch models on demand

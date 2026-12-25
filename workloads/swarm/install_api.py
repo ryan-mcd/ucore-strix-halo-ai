@@ -40,6 +40,10 @@ def install(activate):
         raise ValueError('Run workloads/swarm/configure.py --muse-slots 4 to align the Muse routes')
     llama_swap.render(route, catalog, llama_swap.backend_key(cfg / 'api-key'))
     dest = Path.home() / '.local/share/ai-box/swarm'
+    if dest.parent.is_symlink():
+        raise ValueError('Unsafe swarm state directory')
+    llama_swap.private_dir(dest)
+    dest.chmod(0o700)
     unit = Path.home() / '.config/systemd/user/ai-box-swarm.service'
     files = {dest / name: (HERE / name).read_text() for name in
              ('swarm.py', 'coordinator.py', 'vision.py', 'render_media.py', 'api.py', 'activity.py')}

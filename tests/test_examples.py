@@ -69,7 +69,7 @@ class OperatorExamples(unittest.TestCase):
         route = bifrost.backend_route()
         generated = EXAMPLES / 'generated'
         self.assertEqual(json.loads((generated / 'bifrost-config.json').read_text()),
-                         bifrost.configuration(**route, activity_path='/run/user/1002/ai-box-bifrost/activity.db'))
+                         bifrost.configuration(**route, activity_path='/home/ai/.local/share/ai-box/bifrost/activity.db'))
         catalog = json.loads((EXAMPLES / 'ai-box/llama-swap/config.json').read_text())
         config, _, _ = llama_swap.render(route, catalog, '')
         self.assertEqual(json.loads((generated / 'llama-swap-config.yaml').read_text()), config)

@@ -6,7 +6,7 @@
     "enforce_auth_on_inference": true,
     "allow_direct_keys": false,
     "enable_logging": true,
-    "log_retention_days": 1,
+    "log_retention_days": 30,
     "disable_content_logging": true,
     "retain_content_in_object_storage": false,
     "dump_errors_in_console_logs": false,
@@ -113,7 +113,7 @@
     "enabled": true,
     "type": "sqlite",
     "config": {
-      "path": "/run/user/1002/ai-box-bifrost/activity.db"
+      "path": "/home/ai/.local/share/ai-box/bifrost/activity.db"
     }
   },
   "framework": {

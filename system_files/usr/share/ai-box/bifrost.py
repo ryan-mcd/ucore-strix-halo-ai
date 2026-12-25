@@ -282,7 +282,7 @@ def configuration(port=None, providers=None, speech=False, remotes=None, swarm=F
             'enforce_auth_on_inference': True,
             'allow_direct_keys': False,
             'enable_logging': activity_path is not None,
-            'log_retention_days': 1,
+            'log_retention_days': 30,
             'disable_content_logging': True,
             'retain_content_in_object_storage': False,
             'dump_errors_in_console_logs': False,
@@ -323,19 +323,23 @@ def private_write(path, value):
 
 
 def activity_database():
-    """Only enable usage metadata inside the user service's private tmpfs."""
-    runtime = Path('/run/user') / str(os.geteuid())
-    directory = runtime / 'ai-box-bifrost'
-    try:
-        info = directory.lstat()
-    except FileNotFoundError:
-        return None
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) != 0o700):
-        raise ValueError('Unsafe Bifrost runtime directory')
-    if not any(line.split()[4] == str(runtime) and ' - tmpfs ' in line
-               for line in Path('/proc/self/mountinfo').read_text().splitlines()):
-        return None
+    """Keep usage history separate from configuration and model caches."""
+    root = Path.home() / '.local/share/ai-box'
+    directory = root / 'bifrost'
+    if root.is_symlink() or directory.is_symlink():
+        raise ValueError('Unsafe Bifrost activity directory')
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError('Unsafe Bifrost activity directory')
+    for suffix in ('', '-shm', '-wal', '-journal'):
+        try:
+            info = (directory / ('activity.db' + suffix)).lstat()
+        except FileNotFoundError:
+            continue
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                info.st_uid != os.getuid() or info.st_mode & 0o077):
+            raise ValueError('Unsafe Bifrost activity file')
     return directory / 'activity.db'
 
 

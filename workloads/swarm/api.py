@@ -6,7 +6,9 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import sqlite3
 import sys
 import threading
 import time
@@ -59,14 +61,23 @@ def parse(body, profiles):
 
 
 class Server(ThreadingHTTPServer):
-    def __init__(self, port, key, client_key, view_key, profiles):
+    def __init__(self, port, key, client_key, view_key, profiles, history):
         self.authorization = ('Bearer ' + key).encode()
         self.viewer = b'Basic ' + base64.b64encode(('viewer:' + view_key).encode())
-        self.history = activity.History()
+        self.history = history
+        self.next_cleanup = time.monotonic() + 3600
         self.client_key = client_key
         self.profiles = profiles
         self.busy = threading.Lock()
         super().__init__(('127.0.0.1', port), Handler)
+
+    def service_actions(self):
+        if time.monotonic() >= self.next_cleanup:
+            self.next_cleanup = time.monotonic() + 3600
+            try:
+                self.history.prune()
+            except sqlite3.Error:
+                print('Swarm history cleanup failed', file=sys.stderr)
 
     def handle_error(self, request, client_address):
         # Do not print tracebacks containing request content.
@@ -107,7 +118,7 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
-        if self.path in ('/activity', '/activity.json'):
+        if self.path.partition('?')[0] in ('/activity', '/activity.json'):
             return self.activity()
         if self.authorized('/v1/models'):
             self.reply(200, dict(object='list', data=[
@@ -121,10 +132,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', '0')
             self.end_headers()
             return
-        rows = self.server.history.snapshot()
-        html = self.path == '/activity'
-        data = activity.dashboard(rows) if html else json.dumps(rows).encode()
+        path, _, query = self.path.partition('?')
+        if query and not re.fullmatch(r'before=[1-9][0-9]{0,17}', query):
+            return self.error(400, 'Invalid history cursor')
+        before = int(query[7:]) if query else None
+        try:
+            rows, older = self.server.history.page(before)
+        except sqlite3.Error:
+            return self.error(503, 'Activity history unavailable')
+        html = path == '/activity'
+        data = activity.dashboard(rows, before, older) if html else json.dumps(rows).encode()
         self.send_response(200)
+        if older:
+            self.send_header('Link', f'<{path}?before={older}>; rel="next"')
         self.send_header('Content-Type', 'text/html; charset=utf-8' if html else 'application/json')
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Cache-Control', 'no-store')
@@ -207,6 +227,11 @@ class Handler(BaseHTTPRequestHandler):
             status = reason
         finally:
             trace.finish(status)
+            try:
+                self.server.history.save(trace.snapshot())
+            except sqlite3.Error:
+                # A storage failure must not turn a successful tool call into a retry.
+                print('Swarm history write failed', file=sys.stderr)
         if stream:
             begin()
             for index, call in enumerate(message.get('tool_calls', [])):
@@ -235,5 +260,9 @@ if __name__ == '__main__':
         keys.append(path.read_text().strip())
     if min(map(len, keys)) < 32 or len(set(keys)) != len(keys):
         sys.exit('Invalid swarm credentials')
-    with Server(PORT, *keys, worker_profiles(catalog)) as server:
-        server.serve_forever()
+    history = activity.History(Path.home() / '.local/share/ai-box/swarm/activity.db')
+    try:
+        with Server(PORT, *keys, worker_profiles(catalog), history) as server:
+            server.serve_forever()
+    finally:
+        history.close()

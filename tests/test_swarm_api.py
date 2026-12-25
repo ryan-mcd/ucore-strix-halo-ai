@@ -156,7 +156,12 @@ class SwarmRoute(unittest.TestCase):
             bifrost.private_write(cfg / 'bifrost-backend.json', json.dumps(route))
             bifrost.private_write(path, json.dumps(catalog))
             install_api.install(False)
-            self.assertTrue((Path(tmp) / '.local/share/ai-box/swarm/coordinator.py').is_file())
+            directory = Path(tmp) / '.local/share/ai-box/swarm'
+            self.assertTrue((directory / 'coordinator.py').is_file())
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+            history = directory / 'activity.db'
+            history.touch(mode=0o600)
+            history.write_bytes(b'preserve')
             self.assertEqual(bifrost.backend_route(), dict(route, swarm=True))
             self.assertEqual(json.loads(path.read_text()), catalog)
             config = json.loads((cfg / 'bifrost/config.json').read_text())
@@ -187,6 +192,7 @@ class SwarmRoute(unittest.TestCase):
                 self.assertEqual(p.stat().st_mode & 0o777, 0o600)
                 self.assertNotIn(p.read_text().strip(), json.dumps(config))
             install_api.install(False)
+            self.assertEqual(history.read_bytes(), b'preserve')
             self.assertEqual(keys, [p.read_text() for p in files])
             with patch.object(bifrost.os, 'geteuid', return_value=1000), \
                     patch.object(bifrost.subprocess, 'run', return_value=SimpleNamespace(returncode=0)), \
@@ -248,6 +254,7 @@ class SwarmHTTP(unittest.TestCase):
         self.server = SimpleNamespace(authorization=b'Bearer private', client_key='internal',
                                       history=api.activity.History(), viewer=b'Basic dmlld2VyOnRlc3Q=',
                                       busy=threading.Lock(), profiles={api.MODEL: (2, swarm.WORKER)})
+        self.addCleanup(self.server.history.close)
         self.body = json.loads((ROOT / 'examples/requests/swarm.json').read_text())
         self.assertEqual(self.body['model'], 'local-swarm/' + api.MODEL)
         self.body['model'] = api.MODEL
@@ -574,17 +581,79 @@ class SwarmHTTP(unittest.TestCase):
         for i in range(101):
             trace = api.activity.Trace(str(i), api.MODEL, swarm.WORKER, 2)
             self.server.history.add(trace)
+            if i < 100:
+                trace.finish('stop')
+                self.server.history.save(trace.snapshot())
         trace.phase('workers')
         trace.begin(swarm.WORKER, 1)
         code, data = self.send(path='/activity.json', scheme='Basic', key=password)
         rows = json.loads(data)
         self.assertEqual((code, len(rows), rows[-1]['id']), (200, 100, '1'))
         self.assertEqual((rows[0]['phase'], rows[0]['assigned'], rows[0]['completed']), ('workers', 1, 0))
+        code, data = self.send(path='/activity.json?before=2', scheme='Basic', key=password)
+        self.assertEqual((code, json.loads(data)[0]['id']), (200, '0'))
+        self.assertEqual(self.send(path='/activity?before=2')[0], 401)
+        self.assertEqual(self.send(path='/activity?before=-1', scheme='Basic', key=password)[0], 400)
         trace.finish('failed')
+        self.server.history.save(trace.snapshot())
         code, data = self.send(path='/activity', scheme='Basic', key=password)
         self.assertEqual(code, 200)
+        self.assertIn(b'/activity?before=2', data)
         self.assertIn(b'incomplete', data)
         self.assertNotIn(b'private', data)
+
+    def test_persistent_activity_reopens_and_expires_without_leaking_content(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'activity.db'
+            history = self.server.history = api.activity.History(path)
+            plan = delegation([dict(section=1, task='assignment-secret')])
+            with patch.object(swarm, 'exchange', side_effect=[reply(calls=[plan]), reply('answer-secret')]), \
+                    patch.object(swarm, 'complete', return_value=('worker-secret', WORKER_META)):
+                status, _ = self.send(dict(self.body, stream=False, messages=[
+                    dict(role='user', content='prompt-secret')]))
+            self.assertEqual(status, 200)
+            row, = history.snapshot()
+            self.assertEqual(row['completed'], 1)
+            row['extra'] = 'debug-secret'
+            row['calls'][0]['extra'] = 'tool-secret'
+            history.save(dict(row, id='test-id'))
+            history.close()
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn(b'-secret', path.read_bytes())
+            reopened = api.activity.History(path)
+            self.addCleanup(reopened.close)
+            self.assertEqual(reopened.snapshot()[1], api.activity.metadata(row))
+            self.assertEqual(api.activity.RETENTION.days, 30)
+            with patch.object(api.activity, 'cutoff', return_value='9999-01-01'):
+                self.assertEqual(reopened.snapshot(), [])
+                reopened.prune()
+            self.assertEqual(reopened.snapshot(), [])
+
+    def test_history_rejects_linked_database_or_journal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'activity.db'
+            for suffix in ('', '-journal', '-wal', '-shm'):
+                link = path.with_name(path.name + suffix)
+                link.symlink_to(Path(tmp) / 'absent')
+                with self.assertRaises(ValueError):
+                    api.activity.History(path)
+                link.unlink()
+
+    def test_retention_uses_request_start_and_cleans_up_during_idle_periods(self):
+        history = self.server.history
+        now = api.activity.datetime.now(api.activity.timezone.utc)
+        for days in (29, 31):
+            trace = api.activity.Trace(str(days), api.MODEL, swarm.WORKER, 2)
+            trace.finish('stop')
+            row = trace.snapshot()
+            row['started'] = (now - api.activity.timedelta(days=days)).isoformat(timespec='seconds')
+            with patch.object(api.activity, 'cutoff', return_value='2000-01-01'):
+                history.save(row)
+        self.assertEqual([r['id'] for r in history.snapshot()], ['29'])
+        self.server.next_cleanup = 0
+        api.Server.service_actions(self.server)
+        with patch.object(api.activity, 'cutoff', return_value='2000-01-01'):
+            self.assertEqual([r['id'] for r in history.snapshot()], ['29'])
 
     def test_synthesis_only_and_usage(self):
         for stream in (True, False):

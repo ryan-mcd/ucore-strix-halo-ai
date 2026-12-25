@@ -80,7 +80,7 @@ Copy [the SSH profile](ssh/ai-box-admin.conf) into your workstation's SSH config
 
 Transfer each needed credential separately using a private channel. Use the read-only viewer for routine delegation checks. The llama-swap operator can unload any model. The Bifrost administrator can change the gateway. Keep both credentials away from inference clients. SSH protects the forwarded connections. Bifrost's existing port 8081 still serves both the authenticated dashboard and inference to the configured private networks.
 
-The router retains 1,000 activity records in RAM with captures off. Bifrost uses a private tmpfs database for usage statistics when available, with one-day retention and content logging disabled. Its example path uses UID 1002. The service selects the actual serving UID. Provider errors and tool names can still appear in diagnostics. See [swarm usage and timing](../workloads/swarm/README.md#watch-delegation-in-a-browser) for counting rules.
+The router retains 1,000 activity records in RAM with captures off. Bifrost stores 30 days of usage metadata in `~/.local/share/ai-box/bifrost/activity.db`. The [swarm viewer](../workloads/swarm/README.md#watch-delegation-in-a-browser) uses a separate 30-day database in `~/.local/share/ai-box/swarm/activity.db`. Both paths resolve under the serving account's home. The generated example uses `/home/ai`. Content logging stays disabled. Treat operational metadata as sensitive because provider errors and tool names can appear in diagnostics.
 
 ## Try the endpoints
 
