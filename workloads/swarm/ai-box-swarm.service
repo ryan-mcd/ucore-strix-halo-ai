@@ -1,5 +1,5 @@
 [Unit]
-Description=NemoChonk multimodal swarm with selectable workers
+Description=Multimodal swarms with NemoChonk or Muse Glimmer coordination
 After=ai-box-bifrost.service
 ConditionPathExists=%h/.config/ai-box/bifrost/swarm-key
 ConditionPathExists=%h/.config/ai-box/bifrost/swarm-client-key

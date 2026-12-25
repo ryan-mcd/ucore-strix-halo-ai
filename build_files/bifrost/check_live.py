@@ -5,6 +5,7 @@ requires NET_ADMIN and may run ONLY in a disposable Linux container: it assigns
 loopback IPs and installs fixture nftables tables.
 """
 import argparse
+import base64
 from contextlib import ExitStack
 import http.client
 import http.server
@@ -121,7 +122,7 @@ with tempfile.TemporaryDirectory(prefix='ai-box-bifrost-fixture-') as temporary:
     root = Path(temporary)
     root.chmod(0o700)
     config = root / 'config.json'
-    config.write_text(json.dumps(gateway.configuration(backend.server_port)))
+    config.write_text(json.dumps(gateway.configuration(backend.server_port, activity_path=root / 'activity.db')))
     config.chmod(0o600)
     os.chown(root, 65534, 65534)
     os.chown(config, 65534, 65534)
@@ -168,7 +169,22 @@ with tempfile.TemporaryDirectory(prefix='ai-box-bifrost-fixture-') as temporary:
             assert request('/v1/chat/completions', backend_key, prompt,
                            extra_headers={'x-bf-direct-key': 'true'})[0] in (401, 403)
             assert all(authorized for _, authorized, _ in received), received
-            assert not list(root.rglob('logs.db')), 'Gateway unexpectedly created a request log database'
+            # The dashboard batches writes. Validate real usage rows and check
+            # the SQLite journal as well as the database for the synthetic prompt.
+            admin = base64.b64encode(b'operator:dummy-admin-password-for-tests-only').decode()
+            assert request('/api/logs/stats', client_key)[0] in (401, 403)
+            deadline = time.monotonic() + 25
+            while time.monotonic() < deadline:
+                status, data = request('/api/logs/histogram/tokens',
+                                       extra_headers={'Authorization': 'Basic ' + admin})
+                if status == 200 and any(b['total_tokens'] >= 3 for b in json.loads(data)['buckets']):
+                    break
+                time.sleep(.5)
+            else:
+                raise AssertionError('Missing dashboard token counts')
+            assert (root / 'activity.db').is_file()
+            for db in root.glob('*.db*'):
+                assert b'Synthetic OK probe' not in db.read_bytes(), db.name
             for _ in range(3):
                 backend_ready.clear()
                 assert request('/v1/chat/completions', client_key, prompt, timeout=20)[0] >= 400

@@ -23,6 +23,8 @@ SWARM_MODEL = 'nemochonk-swarm'
 QWEN_SWARM = 'nemochonk-qwen4-swarm'
 SWARM_WORKER = 'qwen4-35b-a3b-worker'
 MUSE_WORKER = 'muse-glimmer-1.5-30b-worker'
+MUSE_POOL = 'muse-glimmer-1.5-30b-pool'
+ALL_MUSE_SWARM = 'muse-glimmer-swarm'
 MUSE_SWARM = 'nemochonk-muse-swarm'
 SWARM_TARGETS = {'local-chat': 'nemochonk-nano-95b-a7b-preview',
                  'local-agent': 'qwen4-35b-a3b'}
@@ -153,7 +155,8 @@ def provider_config(port, providers, credential='env.AI_BOX_BACKEND_KEY', *, rem
     return routes, grants
 
 
-def configuration(port=None, providers=None, speech=False, remotes=None, swarm=False, assistant=False):
+def configuration(port=None, providers=None, speech=False, remotes=None, swarm=False, assistant=False,
+                  *, activity_path=None):
     if type(assistant) is not bool:
         raise ValueError('assistant must be a boolean')
     if type(swarm) is not bool:
@@ -166,6 +169,14 @@ def configuration(port=None, providers=None, speech=False, remotes=None, swarm=F
         raise ValueError('Bifrost requires a valid loopback backend port other than 8081')
     else:
         routes, grants = provider_config(port, providers)
+    # Never expose the shared native-context pool as a direct client model,
+    # even while the adapter is disabled during installation.
+    for grant in grants:
+        models = grant['allowed_models']
+        if MUSE_POOL in models:
+            if grant['provider'] != 'local-chat' or MUSE_WORKER not in models:
+                raise ValueError('The all-Muse pool requires the local Muse worker')
+            grant['allowed_models'] = [m for m in models if m != MUSE_POOL]
     # The fixed-batch CLI also uses local-chat without the optional adapter.
     # Network deadlines apply to every model sharing a provider.
     paired = 'local-agent' in routes and SWARM_WORKER in routes['local-agent']['keys'][0]['models']
@@ -202,6 +213,9 @@ def configuration(port=None, providers=None, speech=False, remotes=None, swarm=F
             if name == 'local-chat' and MUSE_WORKER in policy['models']:
                 targets.append(MUSE_WORKER)
                 swarm_models.append(MUSE_SWARM)
+                if MUSE_POOL in policy['models']:
+                    targets.append(MUSE_POOL)
+                    swarm_models.append(ALL_MUSE_SWARM)
             internal.append(dict(grant, allowed_models=targets))
             if model == SWARM_WORKER or MUSE_WORKER in targets:
                 grant['allowed_models'] = [m for m in grant['allowed_models']
@@ -267,15 +281,20 @@ def configuration(port=None, providers=None, speech=False, remotes=None, swarm=F
         'client': {
             'enforce_auth_on_inference': True,
             'allow_direct_keys': False,
-            'enable_logging': False,
+            'enable_logging': activity_path is not None,
+            'log_retention_days': 1,
             'disable_content_logging': True,
+            'retain_content_in_object_storage': False,
+            'dump_errors_in_console_logs': False,
+            'allow_per_request_raw_override': False,
             'allow_per_request_content_storage_override': False,
             'allowed_origins': [],
             'max_request_body_size_mb': 8,
         },
         'providers': routes,
         'config_store': {'enabled': True, 'type': 'sqlite', 'config': {'path': './config.db'}},
-        'logs_store': {'enabled': False},
+        'logs_store': ({'enabled': True, 'type': 'sqlite', 'config': {'path': str(activity_path)}}
+                       if activity_path is not None else {'enabled': False}),
         'framework': {'pricing': {
             'pricing_url': 'file:///usr/share/ai-box/bifrost/empty-catalog.json',
             'model_parameters_url': 'file:///usr/share/ai-box/bifrost/empty-catalog.json',
@@ -303,8 +322,26 @@ def private_write(path, value):
         Path(name).unlink(missing_ok=True)
 
 
+def activity_database():
+    """Only enable usage metadata inside the user service's private tmpfs."""
+    runtime = Path('/run/user') / str(os.geteuid())
+    directory = runtime / 'ai-box-bifrost'
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        return None
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise ValueError('Unsafe Bifrost runtime directory')
+    if not any(line.split()[4] == str(runtime) and ' - tmpfs ' in line
+               for line in Path('/proc/self/mountinfo').read_text().splitlines()):
+        return None
+    return directory / 'activity.db'
+
+
 def install(port=None, providers=None, speech=False, remotes=None, swarm=False, assistant=False):
-    config = configuration(port, providers, speech, remotes, swarm, assistant)
+    config = configuration(port, providers, speech, remotes, swarm, assistant,
+                           activity_path=activity_database())
     root = directory()
     if root.is_symlink() or root.parent.is_symlink():
         raise ValueError('Bifrost private directories must not be symlinks')
@@ -318,6 +355,7 @@ def install(port=None, providers=None, speech=False, remotes=None, swarm=False, 
     if swarm:
         credentials.append(('swarm-key', '', 48))
         credentials.append(('swarm-client-key', 'sk-bf-', 48))
+        credentials.append(('swarm-view-key', '', 48))
     if assistant:
         credentials.append(('assistant-key', '', 48))
         credentials.append(('assistant-client-key', 'sk-bf-', 48))

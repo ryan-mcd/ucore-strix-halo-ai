@@ -27,6 +27,7 @@ with patch.object(sys, 'path', [str(ROOT / 'workloads/swarm'),
     import vision
 
 
+WORKER_META = dict(truncated=False, input_tokens=10, output_tokens=3, seconds=1.5, cached_tokens=4)
 NEMO_PROFILE = json.loads((ROOT / 'workloads/gufo/profiles' / (swarm.NEMO + '.json')).read_text())
 
 
@@ -46,7 +47,7 @@ class SwarmRoute(unittest.TestCase):
         self.assertEqual(route, json.loads((example / 'bifrost-backend.json').read_text()))
         config, auth, launchers = llama_swap.render(route, catalog, 'test')
         self.assertTrue(config['includeAliasesInList'])
-        self.assertEqual(len(launchers), len(original[0]['models']))
+        self.assertEqual(len(launchers), len(original[0]['models']) + 1)
         self.assertEqual(config['routing'], llama_swap.render(original[1], original[0], 'test')[0]['routing'])
         general, internal = bifrost.configuration(**route)['governance']['virtual_keys']
         def grants(key, provider):
@@ -62,6 +63,18 @@ class SwarmRoute(unittest.TestCase):
                 self.assertIn(public, grants(general, provider))
                 self.assertNotIn(public, grants(internal, provider))
         self.assertEqual(config['models'][swarm.MUSE + '-1m']['concurrencyLimit'], 1)
+        self.assertEqual(config['models'][swarm.MUSE_POOL_ID]['concurrencyLimit'], 4)
+        self.assertNotIn(swarm.MUSE_POOL_ID, grants(general, 'local-chat'))
+        self.assertIn(swarm.MUSE_POOL_ID, grants(internal, 'local-chat'))
+        self.assertIn(swarm.ALL_MUSE_MODEL, grants(general, 'local-swarm'))
+        disabled = bifrost.configuration(**dict(route, swarm=False))['governance']['virtual_keys'][0]
+        self.assertNotIn(swarm.MUSE_POOL_ID, grants(disabled, 'local-chat'))
+        collision = copy.deepcopy(catalog)
+        collision['models'][swarm.MUSE_POOL_ID]['concurrencyLimit'] = 5
+        with self.assertRaises(ValueError):
+            configure.direct_routes(collision, copy.deepcopy(route), False)
+        with self.assertRaises(ValueError):
+            api.worker_profiles(collision)
         for aliases in ([swarm.NEMO], [swarm.MUSE], [swarm.QWEN] * 2, 'invalid', ['unknown']):
             bad = copy.deepcopy(catalog)
             bad['models'][swarm.WORKER_ID]['aliases'] = aliases
@@ -167,9 +180,9 @@ class SwarmRoute(unittest.TestCase):
             self.assertIn(swarm.QWEN, allowed)
             self.assertNotIn(swarm.WORKER_ID, allowed)
             self.assertEqual([g['provider'] for g in speech['provider_configs']], ['local-stt'])
-            files = [cfg / 'bifrost' / name for name in ('swarm-key', 'swarm-client-key', 'client-key')]
+            files = [cfg / 'bifrost' / name for name in ('swarm-key', 'swarm-client-key', 'client-key', 'swarm-view-key')]
             keys = [p.read_text() for p in files]
-            self.assertEqual(len(set(keys)), 3)
+            self.assertEqual(len(set(keys)), len(files))
             for p in files:
                 self.assertEqual(p.stat().st_mode & 0o777, 0o600)
                 self.assertNotIn(p.read_text().strip(), json.dumps(config))
@@ -233,16 +246,17 @@ def reply(text=None, calls=None, stream=False):
 class SwarmHTTP(unittest.TestCase):
     def setUp(self):
         self.server = SimpleNamespace(authorization=b'Bearer private', client_key='internal',
+                                      history=api.activity.History(), viewer=b'Basic dmlld2VyOnRlc3Q=',
                                       busy=threading.Lock(), profiles={api.MODEL: (2, swarm.WORKER)})
         self.body = json.loads((ROOT / 'examples/requests/swarm.json').read_text())
         self.assertEqual(self.body['model'], 'local-swarm/' + api.MODEL)
         self.body['model'] = api.MODEL
 
-    def send(self, body=None, key='private'):
+    def send(self, body=None, key='private', path='/v1/models', scheme='Bearer'):
         # Run the actual HTTP parser and writer against a memory-backed socket.
         data = json.dumps(body).encode() if body else b''
-        method = 'POST /v1/chat/completions' if body else 'GET /v1/models'
-        request = (f'{method} HTTP/1.1\r\nAuthorization: Bearer {key}\r\n'
+        method = 'POST /v1/chat/completions' if body else f'GET {path}'
+        request = (f'{method} HTTP/1.1\r\nAuthorization: {scheme} {key}\r\n'
                    f'Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n')
         output = io.BytesIO()
         sock = Mock()
@@ -351,7 +365,7 @@ class SwarmHTTP(unittest.TestCase):
         plan = delegation([dict(section=1, task='inspect', images=[2]), dict(section=1, task='text')])
         replies = [reply(calls=[plan]), reply(calls=[call('read')])]
         with patch.object(swarm, 'exchange', side_effect=replies) as gateway, \
-                patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as worker:
+                patch.object(swarm, 'complete', return_value=('ok', WORKER_META)) as worker:
             status, payload = self.send(body)
             self.assertEqual(status, 200)
             self.assertNotIn(b'base64', payload)
@@ -359,6 +373,8 @@ class SwarmHTTP(unittest.TestCase):
             picture, = [x for x in prompts if isinstance(x, list)]
             self.assertIn(blue, picture)
             self.assertNotIn(red, picture)
+            calls = self.server.history.snapshot()[0]['calls']
+            self.assertEqual([c['images'] for c in calls], [2, 1, 0, 2])
             self.assertNotIn('base64', next(x for x in prompts if isinstance(x, str)))
             for req in gateway.call_args_list:
                 parts = req.args[1]['messages'][1]['content']
@@ -425,7 +441,7 @@ class SwarmHTTP(unittest.TestCase):
         chunks = coordinator.sources(coordinator.history(body['messages']))
         plan = delegation([dict(section=len(chunks), task='read end'), dict(section=1, task='read start')])
         with patch.object(swarm, 'exchange', side_effect=[reply(calls=[plan]), reply('ok')]) as gateway, \
-                patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as worker:
+                patch.object(swarm, 'complete', return_value=('ok', WORKER_META)) as worker:
             self.assertEqual(self.send(body)[0], 200)
         first, last = [c.args[1] for c in gateway.call_args_list]
         self.assertEqual(first['reasoning_effort'], 'high')
@@ -461,11 +477,50 @@ class SwarmHTTP(unittest.TestCase):
             model = body['model'].removeprefix('local-swarm/')
             plan = delegation([dict(section=1, task='review')])
             with patch.object(swarm, 'exchange', side_effect=[reply(calls=[plan]), reply('ok')]), \
-                    patch.object(swarm, 'complete', return_value=('brief', dict(truncated=False))) as worker:
+                    patch.object(swarm, 'complete', return_value=('brief', WORKER_META)) as worker:
                 status, data = self.send(dict(body, model=model, stream=False))
                 self.assertEqual(status, 200)
                 self.assertEqual(json.loads(data)['model'], model)
                 self.assertEqual([c.args[1] for c in worker.call_args_list], [expected])
+
+    def test_all_muse_uses_one_pool_for_planning_four_workers_and_synthesis(self):
+        catalog = json.loads((ROOT / 'examples/shared-workers/llama-swap/config.json').read_text())
+        self.server.profiles = api.worker_profiles(catalog)
+        self.assertEqual(self.server.profiles[api.MODEL], (4, swarm.MUSE_WORKER))
+        self.assertEqual(self.server.profiles[swarm.ALL_MUSE_MODEL], (4, swarm.MUSE_POOL))
+        self.assertEqual(swarm.worker_context(swarm.MUSE_POOL, 4), 262144)
+        body = json.loads((ROOT / 'examples/requests/swarm-all-muse.json').read_text())
+        self.assertEqual(body['model'], 'local-swarm/' + swarm.ALL_MUSE_MODEL)
+        plan = delegation([dict(section=1, task=str(i)) for i in range(4)])
+        replies = [reply(calls=[plan]), *[reply('brief') for _ in range(4)], reply('ok')]
+        with patch.object(swarm, 'exchange', side_effect=replies) as exchange:
+            status, _ = self.send(dict(body, model=swarm.ALL_MUSE_MODEL, stream=False))
+        self.assertEqual(status, 200)
+        calls = [c.args[1] for c in exchange.call_args_list]
+        self.assertEqual([c['max_tokens'] for c in calls], [32768] + [16384] * 4 + [32768])
+        for c in calls:
+            self.assertEqual(c['model'], swarm.MUSE_POOL)
+            self.assertEqual((c['temperature'], c['top_p'], c['top_k']), (1.0, 0.95, 64))
+            self.assertNotIn('reasoning_budget_tokens', c)
+
+    def test_libosmos_sampling_is_scoped_to_selected_engine(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(Path, 'home', return_value=Path(home)):
+            path = Path(home) / '.config/ai-box/llama-swap/config.json'
+            path.parent.mkdir(parents=True)
+            path.write_bytes((ROOT / 'examples/shared-workers/llama-swap/config.json').read_bytes())
+            self.assertEqual(swarm.generation(swarm.MUSE_WORKER, 100)['temperature'], 0)
+            selector = Path(home) / '.local/share/ai-box/libosmos/image-id'
+            selector.parent.mkdir(parents=True)
+            selector.touch()
+            options = swarm.generation(swarm.MUSE_WORKER, 100)
+            with patch.object(swarm.urllib.request, 'build_opener') as build:
+                swarm.exchange('dummy', options, 30)
+                request = build.return_value.open.call_args.args[0]
+                self.assertEqual(request.get_header('X-bf-passthrough-extra-params'), 'true')
+            self.assertEqual((options['temperature'], options['top_p'], options['top_k']), (1.0, 0.95, 64))
+            for model in (swarm.PLANNER, swarm.WORKER):
+                self.assertEqual(swarm.generation(model, 100)['temperature'], 0)
+                self.assertNotIn('top_k', swarm.generation(model, 100))
 
     def test_muse_delegation_is_opt_in_and_bounded(self):
         body = json.loads((ROOT / 'examples/requests/swarm-muse.json').read_text())
@@ -476,7 +531,7 @@ class SwarmHTTP(unittest.TestCase):
         jobs = [dict(section=1, task=str(i)) for i in range(4)]
         plan = delegation(jobs)
         with patch.object(swarm, 'exchange', side_effect=[reply(calls=[plan]), reply('ok')]), \
-                patch.object(swarm, 'complete', return_value=('brief', dict(truncated=False))) as worker:
+                patch.object(swarm, 'complete', return_value=('brief', WORKER_META)) as worker:
             status, payload = self.send(body)
             self.assertEqual(status, 200)
             self.assertEqual(json.loads(payload)['model'], api.MUSE_MODEL)
@@ -496,7 +551,7 @@ class SwarmHTTP(unittest.TestCase):
         plan = delegation([dict(section=i, task=f'read {i}') for i in range(1, 5)])
         with patch.object(swarm, 'worker_context', return_value=swarm.OSMOS_CONTEXT), \
                 patch.object(swarm, 'exchange', side_effect=[reply(calls=[plan]), reply('ok')]) as gateway, \
-                patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as ask:
+                patch.object(swarm, 'complete', return_value=('ok', WORKER_META)) as ask:
             self.assertEqual(self.send(body)[0], 200)
         request = gateway.call_args_list[0].args[1]
         self.assertEqual(request['tools'][-1]['function']['parameters']['properties']['assignments']['maxItems'], 4)
@@ -509,15 +564,37 @@ class SwarmHTTP(unittest.TestCase):
             self.assertLessEqual(c.args[2], swarm.SWARM_DEADLINE)
             self.assertGreater(c.args[2], 7200)
 
+    def test_activity_is_bounded_and_read_only(self):
+        password = 'dmlld2VyOnRlc3Q='
+        for path in ('/activity', '/activity.json'):
+            self.assertEqual(self.send(path=path)[0], 401)
+            self.assertEqual(self.send(path=path, scheme='Basic', key='other')[0], 401)
+        self.assertEqual(self.send(self.body, key=password, scheme='Basic')[0], 401)
+        self.assertEqual(self.send(key=password, scheme='Basic')[0], 401)
+        for i in range(101):
+            trace = api.activity.Trace(str(i), api.MODEL, swarm.WORKER, 2)
+            self.server.history.add(trace)
+        trace.phase('workers')
+        trace.begin(swarm.WORKER, 1)
+        code, data = self.send(path='/activity.json', scheme='Basic', key=password)
+        rows = json.loads(data)
+        self.assertEqual((code, len(rows), rows[-1]['id']), (200, 100, '1'))
+        self.assertEqual((rows[0]['phase'], rows[0]['assigned'], rows[0]['completed']), ('workers', 1, 0))
+        trace.finish('failed')
+        code, data = self.send(path='/activity', scheme='Basic', key=password)
+        self.assertEqual(code, 200)
+        self.assertIn(b'incomplete', data)
+        self.assertNotIn(b'private', data)
+
     def test_synthesis_only_and_usage(self):
         for stream in (True, False):
-            plan = delegation([dict(section=1, task='first'), dict(section=1, task='second')])
+            plan = delegation([dict(section=1, task='first'), dict(section=1, task='second-token')])
             body = dict(self.body, stream=stream, max_completion_tokens=130,
                         messages=[dict(role='system', content='remember'),
                                   dict(role='user', content=[dict(type='text', text='last turn')])])
             replies = [reply(calls=[plan], stream=stream), reply('answer!', stream=stream)]
             with patch.object(swarm, 'exchange', side_effect=replies) as gateway, \
-                    patch.object(swarm, 'complete', return_value=('private worker', dict(truncated=False))) as worker:
+                    patch.object(swarm, 'complete', return_value=('private worker', WORKER_META)) as worker:
                 code, payload = self.send(body)
             self.assertEqual(code, 200)
             self.assertEqual(worker.call_count, 2)
@@ -548,7 +625,17 @@ class SwarmHTTP(unittest.TestCase):
             else:
                 final = json.loads(payload)
                 self.assertEqual(final['choices'][0]['message']['content'], 'answer!')
-            self.assertEqual(final['usage']['total_tokens'], 9)
+            self.assertEqual(final['usage']['total_tokens'], 44)
+            self.assertEqual(final['usage']['prompt_tokens'], 34)
+            self.assertEqual(final['usage']['completion_tokens'], 10)
+            self.assertEqual(final['usage']['prompt_tokens_details']['cached_tokens'], 8)
+            row = self.server.history.snapshot()[0]
+            self.assertEqual(row['usage'], final['usage'])
+            self.assertEqual((row['assigned'], row['completed']), (2, 2))
+            self.assertEqual(list(row['seconds']), ['planning', 'workers', 'synthesis'])
+            self.assertEqual([call['section'] for call in row['calls']], [None, 1, 1, None])
+            for secret in ['private worker', 'last turn', 'remember', 'answer!', 'first', 'second-token']:
+                self.assertNotIn(secret, json.dumps(row))
 
     def test_reuse_preserves_prefix_and_returns_only_client_calls(self):
         self.server.profiles[api.MUSE_MODEL] = (4, swarm.MUSE_WORKER)
@@ -561,7 +648,7 @@ class SwarmHTTP(unittest.TestCase):
                            reply(calls=[call('read', args='{"key":"BLUE"}')], stream=stream)]
                 with self.subTest(model=model, stream=stream), \
                         patch.object(swarm, 'exchange', side_effect=replies) as gateway, \
-                        patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as worker:
+                        patch.object(swarm, 'complete', return_value=('ok', WORKER_META)) as worker:
                     code, payload = self.send(body)
                     self.assertEqual(code, 200)
                     worker.assert_called_once()
@@ -583,11 +670,15 @@ class SwarmHTTP(unittest.TestCase):
                                reply('done', stream=stream))
                 with self.subTest(stream=stream, tools=tools), \
                         patch.object(swarm, 'exchange', side_effect=replies) as gateway, \
-                        patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as worker:
+                        patch.object(swarm, 'complete', return_value=('ok', WORKER_META)) as worker:
                     code, payload = self.send(body)
                     self.assertEqual(code, 200)
                     worker.assert_called_once()
                     first, last, retry = [c.args[1] for c in gateway.call_args_list]
+                    row = self.server.history.snapshot()[0]
+                    self.assertEqual(list(row['seconds']), ['planning', 'workers', 'synthesis', 'retry'])
+                    self.assertEqual(row['usage']['total_tokens'], 3 * 9 + 13)
+                    self.assertEqual(row['completed'], 1)
                     self.assertEqual(last['tools'], first['tools'])
                     self.assertEqual(retry.get('tools', []), tools)
                     self.assertEqual(retry['messages'], last['messages'])
@@ -601,7 +692,7 @@ class SwarmHTTP(unittest.TestCase):
                         [reply(calls=[plan]), reply(calls=[plan])]):
             body = dict(self.body, stream=False, tools=[tool('write')])
             with patch.object(swarm, 'exchange', side_effect=[reply(calls=[plan]), *invalid]) as gateway, \
-                    patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as worker:
+                    patch.object(swarm, 'complete', return_value=('ok', WORKER_META)) as worker:
                 code, payload = self.send(body)
                 self.assertEqual(code, 502)
                 self.assertNotIn(b'ai_box_delegate', payload)
@@ -613,7 +704,7 @@ class SwarmHTTP(unittest.TestCase):
         plan = delegation([dict(section=1, task='review')])
         replies = [reply(calls=[plan], stream=True), reply('partial', [plan], stream=True)]
         with patch.object(swarm, 'exchange', side_effect=replies) as gateway, \
-                patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as worker:
+                patch.object(swarm, 'complete', return_value=('ok', WORKER_META)) as worker:
             code, payload = self.send(dict(self.body, stream=True))
         self.assertEqual(code, 200)  # The SSE stream had already begun.
         self.assertIn(b'"error"', payload)
@@ -729,7 +820,7 @@ class SwarmHTTP(unittest.TestCase):
             lookup = call('bash', args=json.dumps(dict(command=command)))
             turns = [reply(calls=[plan]), reply(calls=[lookup]), reply(calls=[call('write')])]
             with self.subTest(command=command), patch.object(swarm, 'exchange', side_effect=turns) as gateway, \
-                    patch.object(swarm, 'complete', return_value=('ok', dict(truncated=False))) as worker:
+                    patch.object(swarm, 'complete', return_value=('ok', WORKER_META)) as worker:
                 status, payload = self.send(body)
                 self.assertEqual(status, 200)
                 self.assertNotIn(b'command', payload)
@@ -751,7 +842,7 @@ class SwarmHTTP(unittest.TestCase):
         body = dict(self.body, tools=[tool('write')], stream=False)
         turns = [reply(calls=[plan]), reply(calls=[call('write')]), reply('done'), reply('ok')]
         with patch.object(swarm, 'exchange', side_effect=turns) as gateway, \
-                patch.object(swarm, 'complete', return_value=('text only', dict(truncated=False))) as worker:
+                patch.object(swarm, 'complete', return_value=('text only', WORKER_META)) as worker:
             _, payload = self.send(body)
             assistant = json.loads(payload)['choices'][0]['message']
             ident = assistant['tool_calls'][0]['id']
@@ -818,7 +909,7 @@ class SwarmHTTP(unittest.TestCase):
                 lookup = reply(calls=[call('lookup', args='{"key":"MAPLE"}')], stream=True)
                 with self.subTest(model=model, sample=sample), \
                         patch.object(swarm, 'exchange', side_effect=[fork, lookup]) as gateway, \
-                        patch.object(swarm, 'complete', return_value=('yes', dict(truncated=False))) as worker:
+                        patch.object(swarm, 'complete', return_value=('yes', WORKER_META)) as worker:
                     status, data = self.send(body)
                     self.assertEqual(status, 200)
                     self.assertEqual(worker.call_count, 2)

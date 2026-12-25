@@ -300,7 +300,17 @@ class SharedRouter(unittest.TestCase):
         before = auth.read_text()
         key = (self.root / 'api-key').read_text().strip()
         self.assertNotIn(key, before + json.dumps(config))
-        record, = json.loads(before)['keys']
+        record, operator = json.loads(before)['keys']
+        secret = self.root / 'llama-swap/operator-key'
+        self.assertEqual(secret.stat().st_mode & 0o777, 0o600)
+        raw = secret.read_text().strip()
+        self.assertNotEqual(raw, key)
+        self.assertNotIn(raw, before)
+        self.assertEqual(operator['key'], 'sha256:' + hashlib.sha256(raw.encode()).hexdigest())
+        self.assertEqual(operator['grants'], ['operator'])
+        self.assertEqual(config['metricsMaxInMemory'], 1000)
+        self.assertNotIn('store', config)
+        self.assertFalse(config['performance']['disabled'])
         self.assertEqual(record['key'], 'sha256:' + hashlib.sha256(key.encode()).hexdigest())
         self.assertEqual(record['grants'], ['inference', {'model': 'alpha'}, {'model': 'beta'}])
         (self.root / 'api-key').write_text('b' * 48)
@@ -318,6 +328,21 @@ class SharedRouter(unittest.TestCase):
         self.assertTrue(mount.endswith(':/etc/ai-box-swap:ro,Z'))
         self.assertFalse(Path(mount.split(':')[0]).exists())
         self.assertEqual(auth.read_text(), before)
+
+    def test_existing_router_gets_stable_separate_operator_key(self):
+        self.configure()
+        key = self.root / 'llama-swap/operator-key'
+        key.unlink()
+        swap.inputs()
+        original = key.read_bytes()
+        swap.inputs()
+        self.assertEqual(key.read_bytes(), original)
+        key.write_bytes((self.root / 'api-key').read_bytes())
+        with self.assertRaisesRegex(ValueError, 'must differ'):
+            swap.inputs()
+        key.chmod(0o644)
+        with self.assertRaises(ValueError):
+            swap.inputs()
 
     def test_engine_commands_are_local_argv_and_sorted_by_id(self):
         self.catalog['models']['alpha'] = {

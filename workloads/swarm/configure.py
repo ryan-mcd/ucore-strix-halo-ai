@@ -11,7 +11,8 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / 'muse')]
 sys.path.append('/usr/share/ai-box')
-from swarm import DEFAULT_SLOTS, MUSE, MUSE_ID, NEMO, QWEN, SLOTS, WORKER_ID
+from swarm import (DEFAULT_SLOTS, MUSE, MUSE_ID, MUSE_POOL_ID, NEMO, QWEN, SLOTS,
+                   WORKER_ID, muse_pool_spec)
 
 PAIR = [NEMO, WORKER_ID]
 RESIDENT_TTL = 0  # No idle expiry. llama-swap still evicts incompatible engines.
@@ -135,6 +136,18 @@ def direct_routes(catalog, route, share):
                 standalone['cmd'] = './.local/bin/serve-muse ${PORT}'
                 del standalone['useModelName'], standalone['concurrencyLimit']
 
+    if MUSE_ID in models:
+        names = route['providers']['local-chat']['models']
+        present = MUSE_POOL_ID in models
+        if present != (MUSE_POOL_ID in names) or (present and models[MUSE_POOL_ID] != muse_pool_spec()):
+            raise ValueError('Conflicting all-Muse pool route')
+        if share and not present:
+            models[MUSE_POOL_ID] = muse_pool_spec()
+            names.append(MUSE_POOL_ID)
+        elif not share and present:
+            del models[MUSE_POOL_ID]
+            names.remove(MUSE_POOL_ID)
+
 
 def configure(activate, slots=None, muse_slots=None, share_workers=None):
     import bifrost
@@ -168,6 +181,8 @@ def configure(activate, slots=None, muse_slots=None, share_workers=None):
         if llama_swap.private_read(scripts / 'serve-gufo') != (HERE.parent / 'gufo/serve-gufo').read_text():
             raise ValueError('Update serve-gufo to support the standalone -1m profile')
         if MUSE_ID in new[cat]['models']:
+            if getattr(bifrost, 'MUSE_POOL', None) != MUSE_POOL_ID:
+                raise ValueError('Update the Bifrost helper to protect the all-Muse pool first')
             from serve_muse import selected_command
             if llama_swap.private_read(scripts / 'serve-muse') != (HERE.parent / 'muse/serve_muse.py').read_text():
                 raise ValueError('Run workloads/libosmos/install.py before sharing Muse')

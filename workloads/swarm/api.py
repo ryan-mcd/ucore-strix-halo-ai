@@ -2,6 +2,7 @@
 """Authenticated Chat Completions adapter for the paired swarm."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.client import HTTPException
+import base64
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import activity
 import coordinator
 import swarm
 
@@ -29,6 +31,11 @@ def worker_profiles(catalog):
         worker, slots = swarm.select_worker(engine, catalog)
         if slots:
             profiles[model] = (slots, worker)
+    if swarm.MUSE_POOL_ID in catalog['models']:
+        if (swarm.muse_limit(catalog) != 4 or
+                catalog['models'][swarm.MUSE_POOL_ID] != swarm.muse_pool_spec()):
+            raise ValueError('Expected the four-lane libosmos pool')
+        profiles[swarm.ALL_MUSE_MODEL] = (4, swarm.MUSE_POOL)
     return profiles
 
 
@@ -52,8 +59,10 @@ def parse(body, profiles):
 
 
 class Server(ThreadingHTTPServer):
-    def __init__(self, port, key, client_key, profiles):
+    def __init__(self, port, key, client_key, view_key, profiles):
         self.authorization = ('Bearer ' + key).encode()
+        self.viewer = b'Basic ' + base64.b64encode(('viewer:' + view_key).encode())
+        self.history = activity.History()
         self.client_key = client_key
         self.profiles = profiles
         self.busy = threading.Lock()
@@ -98,10 +107,31 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
+        if self.path in ('/activity', '/activity.json'):
+            return self.activity()
         if self.authorized('/v1/models'):
             self.reply(200, dict(object='list', data=[
                 dict(id=model, object='model', created=0, owned_by='ai-box')
                 for model in self.server.profiles]))
+
+    def activity(self):
+        if not secrets.compare_digest(self.headers.get('Authorization', '').encode(), self.server.viewer):
+            self.send_response(401)
+            self.send_header('WWW-Authenticate', 'Basic realm="Swarm activity"')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        rows = self.server.history.snapshot()
+        html = self.path == '/activity'
+        data = activity.dashboard(rows) if html else json.dumps(rows).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8' if html else 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self):
         if not self.authorized('/v1/chat/completions'):
@@ -167,9 +197,16 @@ class Handler(BaseHTTPRequestHandler):
             begin()
             chunk(dict(content=text))
 
-        message, reason, usage = coordinator.generate(
-            self.server.client_key, messages, tools, choice, parallel,
-            slots, limit, deadline, emit if stream else None, worker, context)
+        trace = activity.Trace(base['id'], model, worker, slots)
+        self.server.history.add(trace)
+        status = 'failed'
+        try:
+            message, reason, usage = coordinator.generate(
+                self.server.client_key, messages, tools, choice, parallel,
+                slots, limit, deadline, emit if stream else None, worker, context, trace)
+            status = reason
+        finally:
+            trace.finish(status)
         if stream:
             begin()
             for index, call in enumerate(message.get('tool_calls', [])):
@@ -191,12 +228,12 @@ if __name__ == '__main__':
     if catalog.get('coResident') != [swarm.NEMO, swarm.WORKER_ID]:
         sys.exit('Configure the NemoChonk and Qwen4 pair first')
     keys = []
-    for name in ('swarm-key', 'swarm-client-key'):
+    for name in ('swarm-key', 'swarm-client-key', 'swarm-view-key'):
         path = location / 'bifrost' / name
         if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
             sys.exit('Expected private swarm credentials')
         keys.append(path.read_text().strip())
-    if min(map(len, keys)) < 32 or keys[0] == keys[1]:
+    if min(map(len, keys)) < 32 or len(set(keys)) != len(keys):
         sys.exit('Invalid swarm credentials')
     with Server(PORT, *keys, worker_profiles(catalog)) as server:
         server.serve_forever()

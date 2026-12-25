@@ -8,6 +8,8 @@ StartLimitIntervalSec=300
 StartLimitBurst=3
 
 [Service]
+RuntimeDirectory=ai-box-bifrost
+RuntimeDirectoryMode=0700
 ExecStart=/usr/bin/ai-box-bifrost serve
 Restart=on-failure
 RestartSec=10

@@ -181,6 +181,10 @@ def test(home):
             for key in (None, wrong):
                 assert request(port, '/v1/models', key)[0] in (401, 403)
         assert request(router, '/running', BACKEND)[0] == 403
+        operator = (home / '.config/ai-box/llama-swap/operator-key').read_text().strip()
+        assert request(router, '/running', operator)[0] == 200
+        assert request(router, '/metrics', operator)[0] == 200
+        assert request(router, '/v1/models', operator)[0] == 403
         status, body = request(gateway, '/v1/models', CLIENT)
         assert status == 200, (status, body)
         ids = {m['id'] for m in json.loads(body)['data']}
@@ -215,6 +219,10 @@ def test(home):
                 expected = b'response.completed' if path == 'responses' else b'OK'
                 assert expected in body, body
         assert (home / 'starts').read_text().splitlines() == ['alpha', 'beta', 'vector', 'alpha']
+        status, raw = request(router, '/api/metrics/activity', operator)
+        activity = json.loads(raw)
+        assert status == 200 and activity['total'] > 1
+        assert all(not item['has_capture'] for item in activity['data'])
     print('Bifrost and llama-swap passed authentication, scoped model routing and switching.')
 
 

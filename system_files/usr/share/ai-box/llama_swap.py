@@ -57,14 +57,19 @@ def initialize():
     root = bifrost.directory().parent
     private_dir(root)
     private_dir(root / 'llama-swap')
-    key = root / 'api-key'
+    ensure_key(root / 'api-key')
+    ensure_key(root / 'llama-swap/operator-key')
+
+
+def ensure_key(key):
     try:
         fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
-        backend_key(key)
+        return backend_key(key)
     else:
         with os.fdopen(fd, 'w') as stream:
             stream.write(secrets.token_urlsafe(48) + '\n')
+        return backend_key(key)
 
 
 def backend_key(path):
@@ -123,7 +128,8 @@ def render(route, catalog, key):
     config = {
         'auth': [{'use': 'authFile', 'settings': {'path': str(MOUNT / 'auth.yaml')}}],
         'startPort': FIRST_PORT, 'healthCheckTimeout': 480, 'unloadTimeout': 45,
-        'maxRequestBodyMB': 8, 'captureBuffer': 0, 'metricsMaxInMemory': 1, 'logToStdout': 'none',
+        'maxRequestBodyMB': 8, 'captureBuffer': 0, 'metricsMaxInMemory': 1000, 'logToStdout': 'none',
+        'performance': {'disabled': False, 'every': '5s'},
         'logLevel': 'warn', 'helpagent': {'disable': True}, 'models': models,
     }
     if aliases:
@@ -167,7 +173,14 @@ def inputs():
     route = bifrost.backend_route()
     catalog = json.loads(private_read(root / 'llama-swap/config.json'),
                          object_pairs_hook=bifrost.unique_fields)
-    config, auth, launchers = render(route, catalog, backend_key(root / 'api-key'))
+    key = backend_key(root / 'api-key')
+    config, auth, launchers = render(route, catalog, key)
+    # Existing installations also acquire the separate UI credential on upgrade.
+    operator = ensure_key(root / 'llama-swap/operator-key')
+    if secrets.compare_digest(operator, key):
+        raise ValueError('The router operator and inference keys must differ')
+    auth['keys'].append({'name': 'operator', 'grants': ['operator'],
+                         'key': 'sha256:' + hashlib.sha256(operator.encode()).hexdigest()})
     return route['port'], config, auth, launchers
 
 

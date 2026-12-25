@@ -12,8 +12,12 @@
   "unloadTimeout": 45,
   "maxRequestBodyMB": 8,
   "captureBuffer": 0,
-  "metricsMaxInMemory": 1,
+  "metricsMaxInMemory": 1000,
   "logToStdout": "none",
+  "performance": {
+    "disabled": false,
+    "every": "5s"
+  },
   "logLevel": "warn",
   "helpagent": {
     "disable": true

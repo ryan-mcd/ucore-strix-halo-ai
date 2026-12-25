@@ -21,6 +21,8 @@ def install(activate):
     if (getattr(bifrost, 'SWARM_WORKER', None) != swarm.WORKER_ID or
             getattr(bifrost, 'QWEN_SWARM', None) != swarm.SWARM_MODELS['qwen4']):
         raise ValueError('Update the Bifrost helper to support the explicit Qwen4 swarm route first')
+    if not hasattr(bifrost, 'activity_database'):
+        raise ValueError('Update the Bifrost helper to provision the private swarm viewer first')
     cfg = bifrost.directory().parent
     path = cfg / 'bifrost-backend.json'
     route = bifrost.backend_route()
@@ -29,12 +31,18 @@ def install(activate):
                          object_pairs_hook=bifrost.unique_fields)
     if catalog.get('coResident') != [swarm.NEMO, swarm.WORKER_ID]:
         raise ValueError('Run workloads/swarm/configure.py first')
+    if swarm.MUSE_POOL_ID in catalog['models'] and (
+            getattr(bifrost, 'ALL_MUSE_SWARM', None) != swarm.ALL_MUSE_MODEL or
+            catalog['models'][swarm.MUSE_POOL_ID] != swarm.muse_pool_spec() or
+            swarm.muse_limit(catalog) != 4):
+        raise ValueError('Update the Bifrost helper and reconfigure the four-slot libosmos pool first')
     if bool(swarm.muse_limit(catalog)) != (swarm.MUSE_ID in route['providers']['local-chat']['models']):
         raise ValueError('Run workloads/swarm/configure.py --muse-slots 4 to align the Muse routes')
     llama_swap.render(route, catalog, llama_swap.backend_key(cfg / 'api-key'))
     dest = Path.home() / '.local/share/ai-box/swarm'
     unit = Path.home() / '.config/systemd/user/ai-box-swarm.service'
-    files = {dest / name: (HERE / name).read_text() for name in ('swarm.py', 'coordinator.py', 'vision.py', 'render_media.py', 'api.py')}
+    files = {dest / name: (HERE / name).read_text() for name in
+             ('swarm.py', 'coordinator.py', 'vision.py', 'render_media.py', 'api.py', 'activity.py')}
     files[unit] = (HERE / unit.name).read_text()
     files[path] = json.dumps(route, indent=2) + '\n'
     backup = cfg / 'backups' / datetime.now(timezone.utc).strftime('swarm-api-%Y%m%dT%H%M%S.%fZ')

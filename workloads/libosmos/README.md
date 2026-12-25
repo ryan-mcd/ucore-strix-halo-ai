@@ -1,8 +1,10 @@
-# libosmos for the four Muse workers
+# libosmos for Muse Glimmer workers and coordination
 
 This opt-in serves `muse-glimmer-1.5-30b-worker` from one gfx1151 HIP engine. The [configuration](osmos.json) sets four lanes, 262,144 tokens per request including completion, a shared 1,048,576-token KV pool and Meta’s DFlash-2 drafter. Enable [shared direct requests](../swarm/README.md#direct-requests-to-shared-workers) to serve both 256K and standalone 1M Muse through this image. Without sharing, direct Muse and the three-worker profile use llama.cpp. Clients keep using `local-swarm/nemochonk-muse-swarm` through Bifrost. Only the internal credential needs worker access.
 
-The launcher also sets `--ctx 262144 --kv-tokens 1048576` so the four-worker limit is explicit even with an earlier 0.34.3 image. The [swarm budget and deadlines](../swarm/README.md#how-context-is-shared) depend on the active selector and installed slot count.
+The [all-Muse swarm](../swarm/README.md#all-muse-alternative) uses the native `--ctx 1048576` launcher with four lanes and the same total KV budget. The adapter sets temperature 1.0, top-p 0.95 and top-k 64 on internal Muse calls, matching the engine configuration. Direct callers retain control of their own sampling.
+
+The worker launcher also sets `--ctx 262144 --kv-tokens 1048576` so the four-worker limit is explicit even with an earlier 0.34.3 image. The [swarm budget and deadlines](../swarm/README.md#how-context-is-shared) depend on the active selector and installed slot count.
 
 The [Meta release](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/tree/916bf4e6737f6e99751310a7d4c569f21da516aa) provides the target, drafter and INT4 vision projector. Installation mounts a checked private copy of `osmos.json` read-only over the signed image default. The vision encoder uses a 1,024-token budget per image. URL fetching and persistent slots are disabled. Temporary files stay under the container's memory-backed `/tmp`. Reinstall with the new manifest and launcher before advertising image input.
 

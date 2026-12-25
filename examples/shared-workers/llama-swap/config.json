@@ -69,6 +69,15 @@
       "ttl": 900,
       "useModelName": "muse-glimmer-1.5-30b-worker",
       "concurrencyLimit": 1
+    },
+    "muse-glimmer-1.5-30b-pool": {
+      "cmd": "./.local/bin/serve-muse --libosmos ${PORT}",
+      "cmdStop": "./.local/bin/serve-muse --stop",
+      "network": "router",
+      "checkEndpoint": "/health",
+      "useModelName": "muse-glimmer-1.5-30b-worker",
+      "ttl": 0,
+      "concurrencyLimit": 4
     }
   },
   "coResident": [

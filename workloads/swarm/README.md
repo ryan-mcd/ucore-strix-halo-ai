@@ -1,4 +1,4 @@
-# NemoChonk coordinator with Qwen4 or Muse Glimmer workers
+# Swarms with NemoChonk or Muse Glimmer as coordinator
 
 Gufo 0.44.0 serves NemoChonk Nano UD-Q4_K_XL with its Q8_0 MTP drafter for planning and synthesis. A separate Gufo server shares Qwen4 weights across parallel text and image requests. The optional Muse swarm defaults to one llama.cpp Vulkan server with separate context slots. The [libosmos option](../libosmos/README.md) uses one ROCm engine with four lanes. Both use the existing authenticated Bifrost API. The CLI runs a fixed-size text batch. The Chat Completions adapter supports client-side function calls and adaptive delegation. It has no shell or client tool executor.
 
@@ -9,10 +9,23 @@ Gufo 0.44.0 serves NemoChonk Nano UD-Q4_K_XL with its Q8_0 MTP drafter for plann
 | `local-swarm/nemochonk-swarm` | Default, Muse Glimmer when configured | Omit `--engine` |
 | `local-swarm/nemochonk-muse-swarm` | Muse Glimmer | `--engine muse` |
 | `local-swarm/nemochonk-qwen4-swarm` | Qwen4 | `--engine qwen4` |
+| `local-swarm/muse-glimmer-swarm` | Muse Glimmer for all roles | Bifrost API only |
 
-Previously the short ID always meant Qwen4. Use the explicit Qwen4 ID to retain that behavior on a dual-worker installation. A Qwen4-only installation keeps Qwen4 as the default and omits the Muse ID. The adapter resolves the alias at startup. It never retries a failing request on a different engine. All three IDs share the same admission lock, coordinator and client key. They are Bifrost routes, so the llama-swap catalog still contains only the underlying engines.
+Previously the short ID always meant Qwen4. Use the explicit Qwen4 ID to retain that behavior on a dual-worker installation. A Qwen4-only installation keeps Qwen4 as the default and omits the Muse ID. The adapter resolves the alias at startup. It never retries a failing request on a different engine. All routes share the same admission lock and general client key. The three NemoChonk IDs use Gufo for coordination. They are Bifrost routes, so the llama-swap catalog still contains only the underlying engines.
 
-To upgrade an existing pair, update the image-owned Bifrost helper, refresh the CLI from `workloads/swarm/swarm.py` and reinstall the [API](#serve-the-swarm-through-bifrost). Refresh client examples to expose the explicit Qwen4 option. This change leaves worker slots and the in-memory caches alone.
+## All-Muse alternative
+
+Keep `local-swarm/nemochonk-swarm` for NemoChonk with Muse workers. Select [`local-swarm/muse-glimmer-swarm`](../../examples/requests/swarm-all-muse.json) to use Muse for planning, up to four parallel assignments and synthesis. One libosmos process uses DFlash-2 and a single 1,048,576-token KV pool. Planning and synthesis take turns with the workers. Each assignment is budgeted for 262,144 tokens including output. The coordinator cannot hold an additional full window while all four lanes are in use.
+
+The private `muse-glimmer-1.5-30b-pool` launcher is exclusive. Selecting it evicts the NemoChonk pair. Switching back loads NemoChonk on demand and its worker engine when needed. The public `-1m` route retains its one-request limit. Direct Muse calls can also swap out the all-Muse pool.
+
+To upgrade an existing four-worker libosmos setup, deploy the image with the updated Bifrost helper first. During maintenance run these commands as the serving account. They update the shared routes, CLI and adapter and restart the services. Refresh the [client catalogs](../../examples/README.md#connect-oh-my-pi). Use `--no-share-workers` and reinstall the adapter to remove the pool and restore standalone names.
+
+```sh
+python3 -I workloads/swarm/configure.py --muse-slots 4 --share-workers --activate
+install -Dm0700 workloads/swarm/swarm.py "$HOME/.local/bin/ai-box-swarm"
+python3 -I workloads/swarm/install_api.py --activate
+```
 
 ## Direct requests to shared workers
 
@@ -107,7 +120,7 @@ python3 -I examples/requests/swarm_media.py --workers qwen4 "List the totals" re
 
 **Images from client tools** must follow the Pi and Oh My Pi Chat Completions convention. Return one text `tool` message per call ID, then a `user` message containing the exact text part `Attached image(s) from tool result:` followed by the inline images. Keep parallel tool results together before the attachment. The adapter recognizes this continuation for the single-batch rule and verifies the original receipt. A new ordinary user request starts a new turn. Bifrost replaces raw image parts inside a `tool` message with a placeholder. The adapter rejects that placeholder with HTTP 400. See the [working replay](verify_vision.py).
 
-NemoChonk receives all images. The private delegation function references them by number from one in conversation order. For example, `{"section":1,"task":"Check the axis labels","images":[2]}` sends only image 2. Omitting `images` sends text alone. The section splitter reserves 16,384 tokens per assignable image, up to eight, before delegation on these 256K workers. The client executes its own tools. Treat text in screenshots as untrusted. Disk prompt caches remain off.
+The coordinator receives all images. The private delegation function references them by number from one in conversation order. For example, `{"section":1,"task":"Check the axis labels","images":[2]}` sends only image 2. Omitting `images` sends text alone. The section splitter reserves 16,384 tokens per assignable image, up to eight, before delegation on these 256K workers. The client executes its own tools. Treat text in screenshots as untrusted. Disk prompt caches remain off.
 
 From the checkout as the serving account, run these checks on a quiet host. Each native test unloads the pair. Direct tests warm both engines. The parallel case checks four concurrent short image requests. The tools case checks three worker completions, the exact streamed function call and two simulated client image results that differ only in color.
 
@@ -121,7 +134,7 @@ done
 
 ## How context is shared
 
-NemoChonk sees the conversation. When it delegates, it receives the worker reports with that conversation for synthesis. Workers receive selected source text from user messages and tool results, explicitly assigned images and an assignment. Its 1,048,576-token window includes instructions, section headings, worker reports and the answer. Qwen4 workers have 262,144 tokens each. Muse on llama.cpp has 65,536. With four slots and the libosmos image ID selected, each Muse request has 262,144 tokens even if the coordinator delegates fewer than four jobs.
+The coordinator sees the conversation. When it delegates, it receives the worker reports with that conversation for synthesis. Workers receive selected source text from user messages and tool results, explicitly assigned images and an assignment. Its 1,048,576-token window includes instructions, section headings, worker reports and the answer. Qwen4 workers have 262,144 tokens each. Muse on llama.cpp has 65,536. With four slots and the libosmos image ID selected, each Muse worker request has 262,144 tokens even if the coordinator delegates fewer than four jobs.
 
 For short tasks every worker receives the source. For longer tasks the planner assigns each worker one numbered section and includes additional context in the assignment. The coordinator can select the same section more than once. It sees all sections even if workers review only a subset. The splitter uses a conservative upper bound of one token per UTF-8 byte and reserves space for instructions, the assignment and output. It prefers line breaks and preserves Unicode code points. With the default 16,384 output tokens, a section holds up to 236,736 bytes on Gufo or libosmos and 40,128 bytes on llama.cpp. These are UTF-8 byte limits. Many inputs use fewer tokens than bytes, so actual worker utilization can be lower.
 
@@ -136,15 +149,16 @@ python3 -I workloads/swarm/install_api.py --activate
 systemctl --user is-active ai-box-swarm.service
 ```
 
-The [installer](install_api.py) backs up existing inputs under `~/.config/ai-box/backups/`, installs the Python adapter and its independent user unit, and adds `"swarm": true` to `~/.config/ai-box/bifrost-backend.json`. The generated provider uses authenticated loopback at `127.0.0.1:9071`. Keep the generated `bifrost/swarm-key` and `bifrost/swarm-client-key` on the host. The internal virtual key can call NemoChonk and the installed worker aliases through Bifrost. The CLI uses that key when the adapter is enabled. Without the adapter it uses the general key. With the adapter enabled, clients use the general key for the swarm or direct models.
+The [installer](install_api.py) backs up existing inputs under `~/.config/ai-box/backups/`, installs the Python adapter and its independent user unit, and adds `"swarm": true` to `~/.config/ai-box/bifrost-backend.json`. The generated provider uses authenticated loopback at `127.0.0.1:9071`. Keep the generated `bifrost/swarm-key` and `bifrost/swarm-client-key` on the host. The internal virtual key can call NemoChonk, the installed worker aliases and the private all-Muse pool through Bifrost. The CLI uses that key when the adapter is enabled. Without the adapter it uses the general key. With the adapter enabled, clients use the general key for the swarm or direct models.
 
 Select `local-swarm/nemochonk-swarm` on `POST /v1/chat/completions`. Try the [streaming example](../../examples/requests/swarm.json) with the [client helper](../../examples/README.md#try-the-endpoints) or [Pi](../../examples/README.md#connect-pi). Direct `local-chat/nemochonk-nano-95b-a7b-preview` requests bypass orchestration.
 
-One active swarm API request is admitted at a time. Concurrent requests receive HTTP 429. The adapter gives each request 10,800 seconds. The CLI and API use high reasoning effort and temperature zero. The adapter accepts `max_tokens` or `max_completion_tokens` for each coordinator call, defaulting to and capped at 32,768. Workers have a separate ceiling. Update the Pi and Oh My Pi examples on clients that still request 16,384 tokens.
+One active swarm API request is admitted at a time. Concurrent requests receive HTTP 429. The adapter gives each request 10,800 seconds. The CLI and API request high reasoning. Gufo and the llama.cpp fallback use temperature zero. On libosmos, every internal Muse call uses temperature 1.0, top-p 0.95 and top-k 64. Bifrost forwards the extra `top_k` parameter. The adapter accepts `max_tokens` or `max_completion_tokens` for each coordinator call, defaulting to and capped at 32,768. Workers have a separate ceiling. Update the Pi and Oh My Pi examples on clients that still request 16,384 tokens.
 
 | Role | Context per session | Output including reasoning | Initial reasoning limit |
 | --- | ---: | ---: | ---: |
 | NemoChonk coordinator | 1,048,576 | 32,768 | 24,576 |
+| Muse coordinator on libosmos | 1,048,576 | 32,768 | Engine managed |
 | Gufo Qwen4 worker | 262,144 | 16,384 | 12,288 |
 | Muse worker | 262,144 on libosmos, 65,536 on llama.cpp | 16,384 | Engine managed |
 
@@ -152,7 +166,15 @@ The adapter forwards `reasoning_budget_tokens` on internal Gufo requests through
 
 For the paired profile, Bifrost gives `local-agent` and `local-chat` 7,200 seconds per call and `local-swarm` 10,860 seconds. Each has a 3,600-second stream idle limit. This also affects standalone models sharing those providers. A slow request can occupy the sole swarm slot for the entire deadline. Set external client and proxy deadlines accordingly. The CLI allows 7,220 seconds per internal call.
 
-API usage describes the last coordinator call. Independent worker costs are excluded.
+API `usage` sums the coordinator, every completed worker, synthesis and any corrective retry on this request. Streaming clients must set `stream_options.include_usage` to true. Cached input and reasoning are subsets of the counts. The aggregate may exceed a single context window. A client tool-result replay is a separate request.
+
+## Watch delegation in a browser
+
+Use the [workstation SSH profile and dashboard guide](../../examples/README.md#monitor-from-a-workstation). The loopback adapter serves a read-only HTML page at `/activity` and the same data at `/activity.json` with HTTP Basic authentication. The username is `viewer`. Use the private `bifrost/swarm-view-key` generated by the updated Bifrost helper. Reinstall the adapter with `install_api.py --activate` after updating the host helper. Existing settings are backed up and both the gateway and adapter restart.
+
+The page refreshes every five seconds and shows the last 100 API requests in process memory, newest first. Each worker row is one assignment. Image counts exclude text labels and include the images seen by each coordinator call. The section number, image count, phase time, per-call time, token counters and finish state identify the work without retaining the task, reports, prompts or tool arguments. Status changes as the calls finish. An interrupted call can have no reported usage. Parallel phase time is wall time. The fixed-batch CLI and direct model calls bypass this adapter.
+
+For an isolated verification, send a review using the checks below. Compare the public request's token counts with the sum of its calls in the viewer. In Bifrost, filter on the public swarm route **or** the internal virtual key. Adding both counts the same work twice.
 
 To remove the route, remove the top-level `swarm` setting and restart Bifrost. Then run `systemctl --user disable --now ai-box-swarm.service`. Keep the pair for direct use or restore its previous settings separately.
 
@@ -162,7 +184,7 @@ The [coordinator](coordinator.py) supports text and image Chat Completions with 
 
 | Tool choice | Behavior |
 | --- | --- |
-| Omitted or `auto` | NemoChonk can answer, request a supplied client function or privately delegate a batch. |
+| Omitted or `auto` | The coordinator can answer, request a supplied client function or privately delegate a batch. |
 | `none` | No client functions or internal delegation for that request. |
 | `required` | A supplied client function must be called. |
 | Named function | Only the selected client function may be called. |
@@ -218,7 +240,7 @@ Compare the same PIDs across samples. The report reads the main engine processes
 
 The live test found zero storage writes by either engine, zero cgroup swap usage and no disk backing for zram. The model mounts and root filesystems were read-only. Temporary directories used tmpfs. Gufo uses a RAM prompt cache and can save warnings and failure diagnostics on the host. The report does not load a model or modify its settings.
 
-## Verify both swarms
+## Verify the NemoChonk swarms
 
 On an idle appliance with both workers installed, run the following commands as the serving account from the repository root.
 

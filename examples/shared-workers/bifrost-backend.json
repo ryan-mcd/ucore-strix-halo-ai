@@ -28,7 +28,8 @@
         "muse-glimmer-1.5-30b",
         "muse-glimmer-1.5-30b-worker",
         "muse-glimmer-1.5-30b-256k",
-        "muse-glimmer-1.5-30b-1m"
+        "muse-glimmer-1.5-30b-1m",
+        "muse-glimmer-1.5-30b-pool"
       ],
       "requests": [
         "chat_completion",

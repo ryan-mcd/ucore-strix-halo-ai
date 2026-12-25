@@ -69,7 +69,7 @@ class OperatorExamples(unittest.TestCase):
         route = bifrost.backend_route()
         generated = EXAMPLES / 'generated'
         self.assertEqual(json.loads((generated / 'bifrost-config.json').read_text()),
-                         bifrost.configuration(**route))
+                         bifrost.configuration(**route, activity_path='/run/user/1002/ai-box-bifrost/activity.db'))
         catalog = json.loads((EXAMPLES / 'ai-box/llama-swap/config.json').read_text())
         config, _, _ = llama_swap.render(route, catalog, '')
         self.assertEqual(json.loads((generated / 'llama-swap-config.yaml').read_text()), config)
@@ -100,14 +100,15 @@ class OperatorExamples(unittest.TestCase):
                     omp = (EXAMPLES / 'omp/models.yml').read_text()
                     record = omp.split('      - id: ' + entry['id'] + '\n')[1].split('      - id:')[0]
                     self.assertIn('input: [text, image]', record)
-                if name.startswith(('qwen4-', 'muse-')):
+                if provider != 'local-swarm' and name.startswith(('qwen4-', 'muse-')):
                     expected_context = 1048576 if name.endswith('-1m') else 262144
                     self.assertEqual(entry['contextWindow'], expected_context)
                     self.assertIn(f'contextWindow: {expected_context}', record)
                     self.assertEqual(entry['maxTokens'], 16384)
                     continue
                 if provider != 'local-agent':
-                    self.assertEqual(entry['maxTokens'], 32768 if name.startswith('nemochonk-') else 16384)
+                    self.assertEqual(entry['maxTokens'], 32768 if provider == 'local-swarm'
+                                     or name.startswith('nemochonk-') else 16384)
                     self.assertEqual(entry['reasoning'], provider == 'local-chat')
                     if name == 'nemochonk-nano-95b-a7b-preview':
                         self.assertEqual(entry['samplingParams']['reasoning_effort'], 'high')

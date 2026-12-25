@@ -15,6 +15,25 @@ spec.loader.exec_module(bifrost)
 
 
 class BifrostConfiguration(unittest.TestCase):
+    def test_usage_requires_private_runtime_storage_and_never_opts_into_content(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)):
+            root = bifrost.directory()
+            for path in (None, Path(tmp) / 'activity.db'):
+                with patch.object(bifrost, 'activity_database', return_value=path):
+                    bifrost.install(8080, assistant=True)
+                config = json.loads((root / 'config.json').read_text())
+                client = config['client']
+                self.assertEqual(client['enable_logging'], path is not None)
+                self.assertEqual(config['logs_store']['enabled'], path is not None)
+                if path:
+                    self.assertEqual(config['logs_store']['config'], {'path': str(path)})
+                self.assertEqual(client['log_retention_days'], 1)
+                self.assertTrue(client['disable_content_logging'])
+                for key in ('allow_per_request_content_storage_override', 'retain_content_in_object_storage',
+                            'allow_per_request_raw_override', 'dump_errors_in_console_logs'):
+                    self.assertFalse(client[key])
+                self.assertTrue(all(v['disable_content_logging'] for v in config['governance']['virtual_keys']))
+
     def test_speech_can_be_the_only_provider_without_any_swap_configuration(self):
         config = bifrost.configuration(speech=True)
         self.assertEqual(set(config['providers']), {'local-stt'})

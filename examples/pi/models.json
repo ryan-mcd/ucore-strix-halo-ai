@@ -183,6 +183,17 @@
           "maxTokens": 32768
         },
         {
+          "id": "local-swarm/muse-glimmer-swarm",
+          "name": "Muse Glimmer Swarm (Muse coordinator and workers)",
+          "reasoning": false,
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 1048576,
+          "maxTokens": 32768
+        },
+        {
           "id": "local-swarm/nemochonk-qwen4-swarm",
           "name": "NemoChonk Swarm (Qwen4 workers)",
           "reasoning": false,
@@ -368,6 +379,17 @@
         {
           "id": "local-swarm/nemochonk-muse-swarm",
           "name": "NemoChonk Swarm (Muse Glimmer workers)",
+          "reasoning": false,
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 1048576,
+          "maxTokens": 32768
+        },
+        {
+          "id": "local-swarm/muse-glimmer-swarm",
+          "name": "Muse Glimmer Swarm (Muse coordinator and workers)",
           "reasoning": false,
           "input": [
             "text",

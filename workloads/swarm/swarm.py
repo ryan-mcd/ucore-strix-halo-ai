@@ -23,6 +23,9 @@ WORKER = 'local-agent/' + WORKER_ID
 MUSE = 'muse-glimmer-1.5-30b'
 MUSE_ID = MUSE + '-worker'
 MUSE_WORKER = 'local-chat/' + MUSE_ID
+MUSE_POOL_ID = MUSE + '-pool'
+MUSE_POOL = 'local-chat/' + MUSE_POOL_ID
+ALL_MUSE_MODEL = 'muse-glimmer-swarm'
 SWARM_MODELS = {None: 'nemochonk-swarm', 'muse': 'nemochonk-muse-swarm',
                 'qwen4': 'nemochonk-qwen4-swarm'}
 URL = 'http://127.0.0.1:8081/v1/chat/completions'
@@ -81,11 +84,20 @@ def select_worker(engine=None, catalog=None):
 
 def worker_context(worker, slots):
     """Match the installed serve-muse selector, independent of requested batch size."""
+    if worker == MUSE_POOL:
+        return OSMOS_CONTEXT
     if worker == MUSE_WORKER and slots == 4:
         selector = Path.home() / '.local/share/ai-box/libosmos/image-id'
         if selector.is_file() and not selector.is_symlink():
             return OSMOS_CONTEXT
     return MUSE_FALLBACK_CONTEXT if worker == MUSE_WORKER else WORKER_CONTEXT
+
+
+def muse_pool_spec():
+    """One exclusive libosmos process. The planner and worker phases take turns."""
+    return dict(cmd='./.local/bin/serve-muse --libosmos ${PORT}',
+                cmdStop='./.local/bin/serve-muse --stop', network='router',
+                checkEndpoint='/health', useModelName=MUSE_ID, ttl=0, concurrencyLimit=4)
 
 
 def client_key():
@@ -127,8 +139,11 @@ def read_stream(response, emit):
 
 
 def generation(model, limit):
-    """Reserve answer space on Gufo, including for smaller caller limits."""
+    """Apply the Muse sampling profile only on libosmos. Reserve answer space on Gufo."""
     options = dict(model=model, temperature=0, reasoning_effort=REASONING, max_tokens=limit)
+    if model == MUSE_POOL or (model == MUSE_WORKER and
+                              worker_context(model, worker_limit(model)) == OSMOS_CONTEXT):
+        options.update(temperature=1.0, top_p=0.95, top_k=64)
     if model in REASONING_BUDGETS:
         options['reasoning_budget_tokens'] = min(REASONING_BUDGETS[model], limit * 3 // 4)
     return options
@@ -140,7 +155,7 @@ def exchange(key, body, timeout):
     if len(data) > MAX_BODY:
         raise TooLarge('An internal request exceeds the 8 MiB gateway limit')
     headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key}
-    if 'reasoning_budget_tokens' in body:
+    if 'reasoning_budget_tokens' in body or 'top_k' in body:
         headers['x-bf-passthrough-extra-params'] = 'true'
     req = urllib.request.Request(URL, data=data, headers=headers)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
@@ -149,7 +164,7 @@ def exchange(key, body, timeout):
 
 def complete(key, model, prompt, limit, *, emit=None, timeout=CALL_TIMEOUT):
     messages = [dict(role='user', content=prompt)]
-    if model in (WORKER, MUSE_WORKER):
+    if model in (WORKER, MUSE_WORKER, MUSE_POOL):
         instructions = VISUAL_INSTRUCTIONS if isinstance(prompt, list) else WORKER_INSTRUCTIONS
         messages.insert(0, dict(role='system', content=instructions))
     body = dict(messages=messages, **generation(model, limit))
@@ -169,6 +184,8 @@ def complete(key, model, prompt, limit, *, emit=None, timeout=CALL_TIMEOUT):
         raise ValueError('Model returned empty content')
     return text.strip(), dict(seconds=round(elapsed, 3), input_tokens=usage['prompt_tokens'],
                               output_tokens=usage['completion_tokens'],
+                              cached_tokens=(usage.get('prompt_tokens_details') or {}).get('cached_tokens', 0),
+                              reasoning_tokens=(usage.get('completion_tokens_details') or {}).get('reasoning_tokens', 0),
                               truncated=finish == 'length')
 
 
@@ -211,7 +228,7 @@ def sections(task, limit, context=WORKER_CONTEXT):
     return chunks
 
 
-def dispatch(chunks, assignments, limit, ask, worker=WORKER, attachments=None):
+def dispatch(chunks, assignments, limit, ask, worker=WORKER, attachments=None, trace=None):
     """Validate every assignment before issuing any worker request."""
     jobs = []
     for assignment in assignments:
@@ -224,17 +241,30 @@ def dispatch(chunks, assignments, limit, ask, worker=WORKER, attachments=None):
         parts = attachments[len(jobs)] if attachments else []
         jobs.append((index, assignment, parts))
 
-    def work(job):
+    if trace:
+        trace.phase('workers')
+        indices = [trace.begin(worker, section, sum(p['type'] == 'image_url' for p in parts))
+                   for section, _, parts in jobs]
+
+    def work(number):
+        job = jobs[number]
         index, assignment, parts = job
         prompt = (f'Source section {index} of {len(chunks)}:\n{chunks[index - 1]}\n'
                   '[End of source]\nAnalysis assignment: ' + assignment)
         if parts:
             prompt = [*parts, dict(type='text', text=prompt)]
-        return ask(worker, prompt, limit)
+        text, meta = ask(worker, prompt, limit)
+        if trace:
+            from activity import tokens
+            counts = tokens(dict(prompt_tokens=meta['input_tokens'], completion_tokens=meta['output_tokens'],
+                                 prompt_tokens_details=dict(cached_tokens=meta.get('cached_tokens', 0)),
+                                 completion_tokens_details=dict(reasoning_tokens=meta.get('reasoning_tokens', 0))))
+            trace.complete(indices[number], counts, meta['seconds'], meta['truncated'])
+        return text, meta
 
     begun = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(len(jobs)) as pool:
-        replies = list(pool.map(work, jobs))
+        replies = list(pool.map(work, range(len(jobs))))
     duration = time.monotonic() - begun
     reports = [dict(assignment=a, response=text, truncated=meta['truncated'])
                for a, (text, meta) in zip(assignments, replies)]

@@ -16,7 +16,8 @@ with patch.object(sys, 'path', [str(ROOT / 'workloads/swarm'), *sys.path]):
 
 
 class Swarm(unittest.TestCase):
-    def test_budget_reserves_answer_space_and_is_only_forwarded_to_gufo(self):
+    @patch.object(swarm, 'worker_limit', return_value=3)
+    def test_budget_reserves_answer_space_and_is_only_forwarded_to_gufo(self, _limit):
         for model in (swarm.PLANNER, swarm.WORKER, swarm.MUSE_WORKER):
             for limit in (1, 128, 32768):
                 body = swarm.generation(model, limit)
