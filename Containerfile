@@ -5,7 +5,7 @@ COPY system_files /system_files
 
 # Bifrost's statically linked gateway/UI is image-owned. This stage is the
 # authoritative image pin; source.json preserves the reviewed release baseline.
-FROM docker.io/maximhq/bifrost@sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e AS bifrost
+FROM docker.io/maximhq/bifrost@sha256:b10c0e416b5f893f12e9349bd6468cb9e98fd9c2ca24fdeaa1799c6c117b47fc AS bifrost
 
 # Headless container host.
 FROM ghcr.io/ublue-os/ucore-minimal:stable
